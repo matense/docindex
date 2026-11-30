@@ -26,11 +26,39 @@ def get_extension(filename):
     return filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
 
 
+def _contained_source_path(stored_file):
+    """Fail-closed resolver for synced/shared source paths (P0-SEC-1).
+
+    Resolves symlinks and verifies the real target still lives inside the
+    drive root. Raises ValueError on escape, on symlinks, or on targets
+    that cannot share the root (e.g. another Windows drive). When the
+    drive cannot even be inspected (detached row), preserves the previous
+    behavior and returns the path unchanged.
+    """
+    target = stored_file.source_path
+    if os.path.islink(target):
+        raise ValueError("File path is a symlink; refusing to follow it.")
+    try:
+        drive = stored_file.drive
+    except Exception:
+        return target
+    if drive is not None and drive.source_path:
+        root = os.path.realpath(drive.source_path)
+        try:
+            inside = (os.path.commonpath(
+                [root, os.path.realpath(target)]) == root)
+        except ValueError:
+            inside = False
+        if not inside:
+            raise ValueError("File path escapes synced drive root.")
+    return target
+
+
 def file_path(stored_file):
     # Synced files map to a real file on disk; everything else lives in the
     # uploads folder. Defense-in-depth: contain stored_name (no ../ escape).
     if stored_file.source_path:
-        return stored_file.source_path
+        return _contained_source_path(stored_file)
     safe = (stored_file.stored_name or "").replace("\\", "/")
     safe = safe.split("/")[-1]
     return os.path.join(current_app.config["UPLOAD_FOLDER"], safe)
@@ -408,15 +436,33 @@ def shadow_checksum(stored_file):
         return None
 
 
+def _outside_root(root, candidate):
+    """True when the real path of *candidate* is not inside *root*."""
+    try:
+        return (os.path.commonpath(
+            [root, os.path.realpath(candidate)]) != root)
+    except ValueError:
+        return True  # incomparable paths (cross-drive) are never inside
+
+
 def _disk_destination(drive, folder, name):
     """Unique real path inside a shared drive's folder tree (contained)."""
     parts = [f.name for f in folder.breadcrumb()] if folder else []
     directory = (os.path.join(drive.source_path, *parts)
                  if parts else drive.source_path)
+    # A swapped-in symlink component could redirect the write outside the
+    # root: reject before creating anything (P0-SEC-1).
+    probe = drive.source_path
+    for part in parts:
+        probe = os.path.join(probe, part)
+        if os.path.islink(probe):
+            raise ValueError("Drive folder path contains a symlink.")
     os.makedirs(directory, exist_ok=True)
-    root = os.path.abspath(drive.source_path)
+    root = os.path.realpath(drive.source_path)
+    if _outside_root(root, directory):
+        raise ValueError("Invalid file name.")
     candidate = os.path.join(directory, name)
-    if not os.path.abspath(candidate).startswith(root + os.sep):
+    if _outside_root(root, candidate):
         raise ValueError("Invalid file name.")
     base, dot, ext = name.rpartition(".")
     if not dot:
@@ -426,7 +472,7 @@ def _disk_destination(drive, folder, name):
         n += 1
         candidate = os.path.join(
             directory, f"{base} (copy {n})" + (dot + ext if dot else ""))
-        if not os.path.abspath(candidate).startswith(root + os.sep):
+        if _outside_root(root, candidate):
             raise ValueError("Invalid file name.")
     return candidate
 
@@ -986,7 +1032,13 @@ def replace_with_upload(stored_file, file_storage):
     _guard_readonly(stored_file)
     ext = stored_file.extension
     tmp_name = f"tmp_{uuid.uuid4().hex}.{ext}" if ext else f"tmp_{uuid.uuid4().hex}"
-    tmp_path = os.path.join(current_app.config["UPLOAD_FOLDER"], tmp_name)
+    # Stage beside the target (not in UPLOAD_FOLDER): os.replace across
+    # volumes raises EXDEV, which broke replace on cross-volume shared
+    # drives (P1-REL-1).
+    target_path = file_path(stored_file)
+    tmp_dir = os.path.dirname(target_path) or current_app.config["UPLOAD_FOLDER"]
+    os.makedirs(tmp_dir, exist_ok=True)
+    tmp_path = os.path.join(tmp_dir, tmp_name)
     file_storage.save(tmp_path)
 
     size = os.path.getsize(tmp_path)
@@ -1001,7 +1053,7 @@ def replace_with_upload(stored_file, file_storage):
 
     with file_lock(stored_file.id):
         snapshot_version(stored_file, "upload")
-        os.replace(tmp_path, file_path(stored_file))
+        os.replace(tmp_path, target_path)
     stored_file.size = size
     stored_file.checksum = new_checksum
     stored_file.mime_type = file_storage.mimetype

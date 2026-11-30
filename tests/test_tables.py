@@ -4,7 +4,6 @@ import importlib
 import importlib.util
 import os
 import sys
-import tempfile as _tempfile
 import uuid as _uuid
 
 import pytest
@@ -231,23 +230,22 @@ def test_cell_edit_snapshots_version(auth_client, app, user, tables_enabled):
         assert latest.source == "table-edit"
 
 
-def test_cell_edit_readonly_drive_rejects(auth_client, app, user,
+def test_cell_edit_readonly_drive_rejects(auth_client, app, user, tmp_path,
                                           tables_enabled):
+    mirror_root = tmp_path / "archive-mirror"
+    mirror_root.mkdir()
+    (mirror_root / "locked-real.ptable").write_bytes(_ptable_payload())
     with app.app_context():
         drive = _Drive(name="Archive Mirror", user_id=user,
-                       source_path="/tmp/archive-mirror", sync_mode="mirror")
+                       source_path=str(mirror_root), sync_mode="mirror")
         db.session.add(drive)
         db.session.commit()
         did = drive.id
     fid = _write_table_file(app, user, "locked.ptable", "ptable",
                             _ptable_payload())
-    with _tempfile.NamedTemporaryFile(suffix=".ptable",
-                                      delete=False) as tmp:
-        tmp.write(_ptable_payload())
-        real_path = tmp.name
     with app.app_context():
         stored = db.session.get(_StoredFile, fid)
-        stored.source_path = real_path
+        stored.source_path = str(mirror_root / "locked-real.ptable")
         stored.drive_id = did
         db.session.commit()
     r = auth_client.post(f"/m/tables/{fid}/cell",
@@ -790,14 +788,19 @@ def test_save_as_lands_in_tables_folder(auth_client, app, user,
         assert clash.folder.name == "DocIndex Tables"
 
 
-def test_save_as_synced_source_goes_personal(auth_client, app, user,
+def test_save_as_synced_source_goes_personal(auth_client, app, user, tmp_path,
                                              tables_enabled):
     from app.services import events
 
+    mirror_root = tmp_path / "f1-mirror"
+    mirror_root.mkdir()
+    real_path = str(mirror_root / "archived-real.csv")
+    with open(real_path, "wb") as fh:
+        fh.write(b"a,b\n1,2\n")
     with app.app_context():
         db.session.add(_Drive(name="Personal", user_id=user))
         db.session.add(_Drive(name="Archive Mirror", user_id=user,
-                              source_path="/tmp/f1-mirror"))
+                              source_path=str(mirror_root)))
         db.session.commit()
         personal = _Drive.query.filter_by(
             user_id=user, name="Personal").one()
@@ -805,10 +808,6 @@ def test_save_as_synced_source_goes_personal(auth_client, app, user,
         mirror = _Drive.query.filter_by(
             user_id=user, name="Archive Mirror").one()
         mirror_id = mirror.id
-    with _tempfile.NamedTemporaryFile(suffix=".csv",
-                                       delete=False) as tmp:
-        tmp.write(b"a,b\n1,2\n")
-        real_path = tmp.name
     try:
         fid = _write_table_file(app, user, "archived.csv", "csv",
                                 b"placeholder")

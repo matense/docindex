@@ -641,11 +641,13 @@ def sync_drive(drive, job=None):
         job.total = 0
         job.processed = 0
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-        # Never descend into a blocked dir (or a dir shielding one).
+        # Never descend into a blocked dir (or a dir shielding one), and
+        # never follow a symlinked dir back into (or out of) the tree.
         dirnames[:] = [name for name in dirnames
                        if name != ".git"
                        and not _shields_blocked(os.path.join(dirpath, name),
-                                                blocked)]
+                                                blocked)
+                       and not os.path.islink(os.path.join(dirpath, name))]
         rel_dir = os.path.relpath(dirpath, root)
         if rel_dir != ".":
             needed_dirs.add(rel_dir)
