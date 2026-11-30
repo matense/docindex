@@ -13,7 +13,7 @@ from app.services import agent_service, ai_service, ai_usage_service
 
 CFG = {
     "enabled": True,
-    "base_url": "http://ai.local/v1",
+    "base_url": "http://127.0.0.1/v1",
     "api_key": "",
     "model": "test-model",
     "vision_model": "test-vision",

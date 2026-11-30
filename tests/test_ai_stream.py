@@ -9,7 +9,7 @@ from app.services.ai_service import AIError
 
 CFG = {
     "enabled": True,
-    "base_url": "http://ai.local/v1",
+    "base_url": "http://127.0.0.1/v1",
     "api_key": "",
     "model": "test-model",
     "timeout": 5,
