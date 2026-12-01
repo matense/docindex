@@ -151,3 +151,44 @@ def test_bridges_use_inline_popover_not_clipboard_redirect():
     assert "/ai/insert-in-notebook" in core
     assert "/ai/pin-to-dashboard" in core
     assert "ai-bridge-pop" in core
+
+# ---------------------------------------------------------------------------
+# Task 3.1 (Block 3): structured cell context for AI
+# ---------------------------------------------------------------------------
+
+def test_resolve_context_cell_includes_todo_table_chart_meta(auth_client, app, user):
+    from docindex_module_notebooks import doc as nb_doc
+
+    from app.models import Drive, ModuleState, User
+    from app.routes import ai as ai_routes
+    with app.app_context():
+        db.session.add(ModuleState(name="notebooks", enabled=True))
+        drive = Drive(name="Personal", user_id=user)
+        db.session.add(drive)
+        db.session.commit()
+        user_obj = db.session.get(User, user)
+        stored = nb_doc.create_notebook(user_obj, drive, "Ctx", cells=[
+            nb_doc.new_cell("todo", "", {"items": [
+                {"text": "buy milk", "done": True},
+                {"text": "write report", "done": False}]}),
+            nb_doc.new_cell("table", "", {"headers": ["a", "b"],
+                                          "rows": [["1", "2"]]}),
+            nb_doc.new_cell("chart", "", {"chart": {
+                "kind": "bar", "title": "Sales",
+                "labels": ["Q1", "Q2"],
+                "datasets": [{"label": "S", "data": [3, 4]}]}}),
+            nb_doc.new_cell("richtext", "<p>hi <b>there</b></p>"),
+        ])
+        fid = stored.id
+        doc = nb_doc.load(stored)
+        got = {}
+        for cell in doc["cells"]:
+            note, _info = ai_routes._resolve_context_cell(
+                {"file_id": fid, "cell_id": cell["id"]}, user)
+            got[cell["type"]] = note or ""
+        assert "- [x] buy milk" in got["todo"]
+        assert "- [ ] write report" in got["todo"]
+        assert "a" in got["table"] and "1" in got["table"] and "2" in got["table"]
+        assert "Sales" in got["chart"] and "Q1" in got["chart"]
+        assert "hi there" in got["richtext"] and "<" not in got["richtext"]
+        assert all(len(n) <= 2100 for n in got.values())

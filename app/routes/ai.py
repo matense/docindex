@@ -34,6 +34,57 @@ def _get_conversation(conv_id):
     return None
 
 
+def _format_notebook_cell_for_ai(cell):
+    """Structured cells carry their data in meta, not content: flatten
+    todo/table/chart/richtext the same way the editor's cellPlainText
+    does, so the model sees what the user sees (max 2000 chars)."""
+    import re as _re
+    ctype = (cell.get("type") or "")
+    meta = cell.get("meta") or {}
+    if not isinstance(meta, dict):
+        meta = {}
+    if ctype == "todo":
+        lines = ["- [{}] {}".format("x" if i.get("done") else " ",
+                                    i.get("text", ""))
+                 for i in (meta.get("items") or [])]
+        return "\n".join(lines)[:2000]
+    if ctype == "table":
+        headers = meta.get("headers") or []
+        rows = meta.get("rows") or []
+        lines = []
+        if headers:
+            lines.append("| " + " | ".join(str(h) for h in headers) + " |")
+            lines.append("|" + "|".join(["---"] * len(headers)) + "|")
+        for row in rows:
+            cells = list(row) if isinstance(row, (list, tuple)) else [row]
+            lines.append("| " + " | ".join(str(c) for c in cells) + " |")
+        return "\n".join(lines)[:2000]
+    if ctype == "chart":
+        chart = meta.get("chart") or {}
+        if not isinstance(chart, dict):
+            chart = {}
+        bits = ["Chart" + (" ({})".format(chart.get("kind")) if chart.get("kind") else "")
+                + (": {}".format(chart.get("title")) if chart.get("title") else "")]
+        if isinstance(chart.get("labels"), list):
+            bits.append("Labels: " + ", ".join(
+                str(v) for v in chart["labels"]))
+        for ds in (chart.get("datasets") or []):
+            if not isinstance(ds, dict):
+                continue
+            data = ds.get("data")
+            bits.append("Series {}: {}".format(
+                ds.get("label") or "?",
+                ", ".join(str(v) for v in data)
+                if isinstance(data, list) else ""))
+        text = "\n".join(b for b in bits if b)
+        if text != "Chart":
+            return text[:2000]
+    if ctype == "richtext":
+        stripped = _re.sub(r"<[^>]+>", " ", cell.get("content") or "")
+        return " ".join(stripped.split())[:2000]
+    return (cell.get("content") or "")[:2000]
+
+
 def _resolve_context_cell(ref, user_id):
     """Resolve a notebook cell dragged into the chat ({"file_id", "cell_id"})
     into (system_note, snapshot_info), or (None, None) when invalid or not
@@ -68,7 +119,7 @@ def _resolve_context_cell(ref, user_id):
         return None, None
     if doc.get("ai_hidden"):
         return None, None  # hidden notebooks stay invisible to the AI
-    preview = (cell.get("content") or "")[:200]
+    preview = _format_notebook_cell_for_ai(cell)
     note = (
         f"The user dragged a cell from the notebook [id {stored.id}] "
         f"{stored.name} into the chat: cell id '{cell_id}' (type "

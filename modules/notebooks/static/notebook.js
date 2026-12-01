@@ -739,9 +739,58 @@
         return true;
     }
 
-    // Plain-text preview of any cell type for the Ask-AI payload —
-    // strings pass through, todo/table rows join, objects stringify.
+    // Plain-text preview of any cell type for the Ask-AI payload.
+    // Structured cells (todo/table/chart) carry their data in meta, not
+    // content — serialize those explicitly (mirrors
+    // _format_notebook_cell_for_ai in app/routes/ai.py); strings pass
+    // through, other content shapes join/stringify as before.
     function cellPlainText(cell) {
+        if (cell) {
+            const meta = (cell.meta && typeof cell.meta === "object")
+                ? cell.meta : {};
+            if (cell.type === "todo") {
+                const items = Array.isArray(meta.items) ? meta.items : [];
+                return items.map((it) => "- [" +
+                    (it && it.done ? "x" : " ") + "] " +
+                    ((it && it.text) || "")).join("\n").slice(0, 2000);
+            }
+            if (cell.type === "table") {
+                const headers = Array.isArray(meta.headers)
+                    ? meta.headers : [];
+                const rows = Array.isArray(meta.rows) ? meta.rows : [];
+                const lines = [];
+                if (headers.length) {
+                    lines.push("| " + headers.join(" | ") + " |");
+                    lines.push("|" + headers.map(() => "---").join("|") + "|");
+                }
+                rows.forEach((row) => {
+                    const cells = Array.isArray(row) ? row : [row];
+                    lines.push("| " + cells.join(" | ") + " |");
+                });
+                if (lines.length) return lines.join("\n").slice(0, 2000);
+            }
+            if (cell.type === "chart") {
+                const ch = (meta.chart && typeof meta.chart === "object")
+                    ? meta.chart : {};
+                const bits = ["Chart" +
+                    (ch.kind ? " (" + ch.kind + ")" : "") +
+                    (ch.title ? ": " + ch.title : "")];
+                if (Array.isArray(ch.labels)) {
+                    bits.push("Labels: " + ch.labels.join(", "));
+                }
+                (Array.isArray(ch.datasets) ? ch.datasets : []).forEach((ds) => {
+                    if (!ds || typeof ds !== "object") return;
+                    bits.push("Series " + (ds.label || "?") + ": " +
+                        (Array.isArray(ds.data) ? ds.data.join(", ") : ""));
+                });
+                const chart = bits.filter(Boolean).join("\n");
+                if (chart !== "Chart") return chart.slice(0, 2000);
+            }
+            if (cell.type === "richtext") {
+                return String(cell.content || "").replace(/<[^>]+>/g, " ")
+                    .split(/\s+/).filter(Boolean).join(" ").slice(0, 2000);
+            }
+        }
         const c = cell ? cell.content : "";
         if (typeof c === "string") return c.slice(0, 2000);
         if (Array.isArray(c)) {
