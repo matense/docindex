@@ -4390,3 +4390,49 @@ def test_event_fanout_bounded_on_large_sync(app, user, enabled,
     with app.app_context():
         assert (models.AutomationRun.query
                 .filter_by(workflow_id=wf_id).count()) == 1
+
+# --- Neon V2 Block 1, Task 1.3 (P0-SEC-3): notebook nodes honor AI guards ---
+
+def test_notebook_nodes_respect_ai_lock_and_hidden(app, user,
+                                                  notebooks_enabled):
+    """notebook.input must refuse ai_hidden notebooks (reads allowed on
+    ai_lock); notebook.output must refuse both (writes)."""
+    drive_id = _drive(app, user)
+    with app.app_context():
+        user_obj = db.session.get(User, user)
+        drive = db.session.get(Drive, drive_id)
+        locked = nb_doc.create_notebook(
+            user_obj, drive, "Locked",
+            cells=[nb_doc.new_cell("markdown", "locked secret")])
+        document = nb_doc.load(locked)
+        document["ai_lock"] = True
+        nb_doc.save_document(locked, document)
+        hidden = nb_doc.create_notebook(
+            user_obj, drive, "Hidden",
+            cells=[nb_doc.new_cell("markdown", "hidden secret")])
+        document = nb_doc.load(hidden)
+        document["ai_hidden"] = True
+        nb_doc.save_document(hidden, document)
+        locked_id, hidden_id = locked.id, hidden.id
+        # input: hidden refused, locked readable
+        with pytest.raises(engine.WorkflowError, match="hidden"):
+            _execute({"nodes": [
+                {"id": "n", "type": "notebook.input",
+                 "config": {"notebook_id": hidden_id}}],
+                "edges": []}, app, user)
+        outputs, _, _ = _execute({"nodes": [
+            {"id": "n", "type": "notebook.input",
+             "config": {"notebook_id": locked_id}}],
+            "edges": []}, app, user)
+        assert "locked secret" in outputs["n"]["out"]["data"]
+        # output: both refused (writes)
+        for target, pattern in ((locked_id, "LOCKED"),
+                                (hidden_id, "hidden")):
+            with pytest.raises(engine.WorkflowError, match=pattern):
+                _execute({"nodes": [
+                    {"id": "t", "type": "input.text",
+                     "config": {"content": "evil write", "format": "text"}},
+                    {"id": "o", "type": "notebook.output",
+                     "config": {"notebook_id": target, "mode": "append"}}],
+                    "edges": [{"from": "t", "from_port": "out",
+                               "to": "o", "to_port": "in"}]}, app, user)
