@@ -1150,6 +1150,15 @@
             // base (or the server's exact merged doc does). Later keystrokes
             // must never move the base under a flight.
             const outgoing = JSON.parse(JSON.stringify(doc));
+            // Thin payload: the bulky synced_history tail (up to 50 full
+            // snapshots) never goes back up — the server restores its copy
+            // so embedded history is never truncated by a save.
+            delete outgoing.synced_history;
+            let basePayload = baseDoc;
+            if (basePayload && basePayload.synced_history) {
+                basePayload = Object.assign({}, basePayload);
+                delete basePayload.synced_history;
+            }
             try {
                 // RAW fetch: the error status shows data.error || resp.status,
                 // so HTTP status and body are both needed (apiFetch conflates).
@@ -1163,7 +1172,7 @@
                         force_checkpoint: !!forceCheckpoint,
                         note: forceCheckpoint ? "Manual checkpoint" : "",
                         base_checksum: saveBase,
-                        base_doc: baseDoc,
+                        base_doc: basePayload,
                     }),
                 });
                 const data = await resp.json();
@@ -1228,12 +1237,21 @@
                 // merge server-side via the base; every dirty flush flags
                 // the next load to verify (versioned — a provably-clean
                 // load clears it). Best effort by browser design.
+                // Thin payload like save(): skip the history tail (the
+                // server restores its copy).
+                const thinDoc = Object.assign({}, doc);
+                delete thinDoc.synced_history;
+                let thinBase = baseDoc;
+                if (thinBase && thinBase.synced_history) {
+                    thinBase = Object.assign({}, thinBase);
+                    delete thinBase.synced_history;
+                }
                 flagPendingConflict();
                 fetch(opts.saveUrl, {
                     method: "POST", keepalive: true,
                     headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ doc: doc, base_checksum: saveBase,
-                        base_doc: baseDoc }),
+                    body: JSON.stringify({ doc: thinDoc, base_checksum: saveBase,
+                        base_doc: thinBase }),
                 });
                 dirty = false;
             } catch (err) { /* best effort */ }

@@ -2100,3 +2100,58 @@ def test_notebook_toolbar_two_rows():
     assert "nb-toolbar-actions" in html
     assert html.index("nb-toolbar-doc") < html.index("nb-toolbar-actions")
     assert html.index('id="nb-save-status"') < html.index("nb-toolbar-actions")
+
+# --- Neon V2 Block 3, Task 3.2: server preserves the history tail when the
+# client omits it (thin autosave payloads) ---
+
+def test_save_preserves_server_synced_history_when_omitted(app, user):
+    """A save whose doc carries no synced_history (new thin client) must
+    not truncate the embedded tail on disk."""
+    drive_id = _drive(app, user)
+    fid = _create(app, user, drive_id, "Hist",
+                  cells=[nb_doc.new_cell("markdown", "v1")])
+    with app.app_context():
+        stored = db.session.get(StoredFile, fid)
+        doc = nb_doc.load(stored)
+        doc["full_history"] = True
+        nb_doc.save_document(stored, doc, force_checkpoint=True)
+        doc = nb_doc.load(stored)
+        doc["cells"].append(nb_doc.new_cell("markdown", "v2"))
+        nb_doc.save_document(stored, doc, force_checkpoint=True)
+        before = nb_doc.load(stored).get("synced_history") or []
+        assert len(before) >= 2
+        # Thin client: full cells, no history tail.
+        thin = nb_doc.load(stored)
+        thin["cells"].append(nb_doc.new_cell("markdown", "v3"))
+        del thin["synced_history"]
+        nb_doc.save_document(stored, thin, force_checkpoint=True)
+        live = nb_doc.load(stored)
+        after = live.get("synced_history") or []
+        assert len(live["cells"]) == 3
+        assert len(after) == len(before) + 1
+
+# --- Neon V2 Block 3, Task 3.2: thin autosave payload + debounced Tab ---
+
+def _nb_src():
+    path = os.path.join(_NB_DIR, "static", "notebook.js")
+    with open(path, encoding="utf-8") as fh:
+        return fh.read()
+
+
+def test_notebook_save_strips_synced_history_from_payload():
+    body = _js_fn_body(_nb_src(), "save")
+    assert "delete outgoing.synced_history" in body
+    assert "delete basePayload.synced_history" in body
+    assert "base_doc: basePayload" in body
+
+
+def test_notebook_focusout_tab_stays_debounced():
+    """Intra-cell Tab must not fire an immediate network save: every
+    editor focusout handler bails while focus stays inside its wrap, so
+    typing navigations ride the normal 800 ms debounce (scheduleSave)."""
+    src = _nb_src()
+    for name in ("renderMarkdownCell", "renderCodeCell", "renderChartEditor"):
+        body = _js_fn_body(src, name)
+        assert "focusout" in body, name
+        assert "wrap.contains(" in body, name
+        assert "save(false)" in body, name
