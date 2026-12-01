@@ -44,6 +44,7 @@
         personaPopup, personaSearch, personaList,
         plusBtn, plusMenu, deepToggle, emptyEl,
         menuAnchor: chipsEl.parentElement,
+        summarizeBtn: document.getElementById('aip-summarize'),
         placeholder: input.placeholder,
         deepPlaceholder: 'Describe the complex task… (Shift+Enter for a new line)',
         attachHere: document.getElementById('aip-attach-here'),
@@ -62,6 +63,18 @@
     sess.loadConnections();
     sess.renderChips();
     sess.refreshSendKeyHint();
+
+    // Suggestion chips: fill the composer and send (the empty state —
+    // hence the chips — is removed on the first message).
+    document.querySelectorAll('.aip-suggestion').forEach(b => {
+        b.addEventListener('click', () => {
+            input.value = (b.textContent || '').trim();
+            if (input.focus) input.focus();
+            if (form && typeof form.requestSubmit === 'function') {
+                form.requestSubmit();
+            }
+        });
+    });
 
     // Page scripts re-run on every SPA navigation to this page; guard the
     // document/window-level bindings so repeats don't stack handlers and
@@ -91,7 +104,10 @@
     }
 
     window.aiPage = {
-        newConversation: (...args) => sess.newConversation(...args),
+        newConversation: (...args) => {
+            sess.newConversation(...args);
+            renderSidebar();  // drop the active highlight
+        },
         toggleList: (...args) => sess.toggleList(...args),
         openConversation: (id) => sess.loadConversation(id),
         popOutToWindow,
@@ -127,7 +143,8 @@
         }
         shown.forEach(c => {
             const row = document.createElement('div');
-            row.className = 'ai-conv-row';
+            row.className = 'ai-conv-row' +
+                (c.id === sess.conversationId ? ' ai-conv-row-active' : '');
             row.title = 'Open conversation';
             row.innerHTML = '<span class="ai-conv-ico"><i class="fas fa-message"></i></span>' +
                 '<span class="flex-1 min-w-0"><span class="ai-conv-title truncate block">' +
@@ -135,7 +152,27 @@
                 '<span class="ai-conv-meta truncate block">' +
                 escapeHtml([c.updated_at || '', c.task ? 'Task · ' + c.task : null, c.model || '']
                     .filter(Boolean).join(' · ')) + '</span></span>';
-            row.addEventListener('click', () => sess.loadConversation(c.id));
+            row.addEventListener('click', () => {
+                sess.loadConversation(c.id);
+                renderSidebar();  // pendingConvId is set sync — highlight follows at once
+            });
+            const del = document.createElement('button');
+            del.type = 'button';
+            del.className = 'btn btn-ghost btn-xs btn-circle text-error ai-conv-del';
+            del.title = 'Delete conversation';
+            del.setAttribute('aria-label', 'Delete conversation');
+            del.innerHTML = '<i class="fas fa-trash-can"></i>';
+            del.addEventListener('click', (e) => {
+                e.stopPropagation();
+                if (!window.apiFetch) return;
+                window.apiFetch('/ai/conversations/' + c.id + '/delete',
+                    { method: 'POST' }, { silent: true }).then(data => {
+                        if (!data) return;
+                        if (c.id === sess.conversationId) sess.newConversation();
+                        loadSidebar();
+                    });
+            });
+            row.appendChild(del);
             sideList.appendChild(row);
         });
     }
@@ -158,6 +195,10 @@
             renderSidebar();
         });
     });
+    // Live refresh on create/delete/branch/summarize (dispatched by the
+    // session in ai_core.js) and after (re)loading a conversation so the
+    // active highlight follows.
+    document.addEventListener('docindex:chat-convs-changed', loadSidebar);
     loadSidebar();
 
     // Pop-out: open the current conversation in a floating window and go

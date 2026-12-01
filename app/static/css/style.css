@@ -3172,6 +3172,20 @@ figure.nb-figure figcaption {
     transform: translateX(2px);
 }
 
+.ai-conv-row-active {
+    background: oklch(var(--p) / 0.12);
+    border-color: oklch(var(--p) / 0.3);
+}
+
+.ai-conv-del {
+    display: none;
+    flex-shrink: 0;
+}
+
+.ai-conv-row:hover .ai-conv-del {
+    display: inline-flex;
+}
+
 .ai-conv-ico {
     width: 30px;
     height: 30px;

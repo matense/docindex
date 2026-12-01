@@ -120,6 +120,7 @@
         const form = V.form || null;
         const input = V.input || null;
         const sendBtn = V.sendBtn || null;
+        const summarizeBtn = V.summarizeBtn || null;
         const chipsEl = V.chipsEl || null;
         const mentionEl = V.mentionEl || null;
         const dropOverlay = V.dropOverlay || null;
@@ -270,7 +271,10 @@
                         headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrfToken() },
                         body: JSON.stringify({ up_to_message_id: msgId }),
                     }, { silent: true }).then(res => {
-                        if (res && res.id) loadConversation(res.id);
+                        if (res && res.id) {
+                            loadConversation(res.id);
+                            emitConvsChanged();
+                        }
                         else if (window.uiToast) window.uiToast('Could not create the branch.', 'error');
                     });
                 });
@@ -1287,6 +1291,7 @@
                                     if (!data) return;
                                     if (conversationId === c.id) { conversationId = null; lastConvSig = null; clearMessages(); }
                                     toggleList(); toggleList();
+                                    emitConvsChanged();
                                 });
                         };
                         actions.appendChild(open);
@@ -1858,6 +1863,46 @@
                            { created_at: new Date().toISOString() });
             }
         }
+        // Conversation-list mutations announce themselves so hosts with a
+        // permanent sidebar (full page) can refresh live.
+        function emitConvsChanged() {
+            document.dispatchEvent(
+                new CustomEvent('docindex:chat-convs-changed'));
+        }
+        // Summarize & reset: AI compacts the whole history into a single
+        // summary message that stays as memory ("reset with memory").
+        async function summarizeConversation() {
+            if (!conversationId) {
+                if (window.uiAlert) window.uiAlert(
+                    'Open a conversation first â€” there is no history to summarize yet.',
+                    { title: 'Summarize & reset' });
+                return;
+            }
+            const ok = window.uiConfirm ? await window.uiConfirm(
+                'Summarize this conversation with AI and replace the whole history with the summary?\n\n' +
+                'The summary stays as memory for the next messages. This cannot be undone.',
+                { title: 'Summarize & reset history', confirmText: 'Summarize' }) : true;
+            if (!ok) return;
+            if (summarizeBtn) summarizeBtn.disabled = true;
+            try {
+                const data = await apiFetch(
+                    '/ai/conversations/' + conversationId + '/summarize',
+                    { method: 'POST' }, { silent: true });
+                if (data) {
+                    loadConversation(conversationId);  // shows the summary card
+                    emitConvsChanged();
+                } else if (window.uiAlert) {
+                    window.uiAlert('Summarization failed.',
+                        { title: 'Summarize & reset' });
+                }
+            } catch (err) {
+                if (window.uiAlert) window.uiAlert('Could not reach the server.',
+                    { title: 'Summarize & reset' });
+            } finally {
+                if (summarizeBtn) summarizeBtn.disabled = false;
+            }
+        }
+        if (summarizeBtn) summarizeBtn.addEventListener('click', summarizeConversation);
         function newConversation() {
             conversationId = null;
             lastConvSig = null;
@@ -2779,7 +2824,7 @@
             loadDrives, pickDrive, showDriveMentions, attachFile,
             summariesPending, waitForSummaries, watchSummary,
             addSummaryCard, convGroupLabel, convGroupHeader,
-            loadConnections, newConversation, renderChips,
+            loadConnections, newConversation, renderChips, summarizeConversation,
             // Conversations, streaming, tasks, workflows
             loadConversation, updateTokenMeter, handleStreamEvent, readNdjson, watchTask,
             pollTaskEnd, uploadDeviceFiles, runWorkflowWithFile,
