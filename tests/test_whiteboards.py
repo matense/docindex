@@ -883,3 +883,24 @@ def test_whiteboards_shared_drive_roots_at_drive_root(app, user, enabled,
         assert stored.folder_id is None
         assert stored.drive_id == shared.id
         assert wb.get_board(stored.id, user) is not None
+
+# --- Neon V2 Block 1, Task 1.5 (P0-MOD-8: version throttle + save lock) ---
+
+def test_whiteboard_autosave_throttles_versions(app, user, enabled):
+    """A burst of saves collapses into one FileVersion; an explicit
+    checkpoint always snapshots."""
+    from app.models import FileVersion
+    drive_id = _drive(app, user)
+    with app.app_context():
+        user_obj = _user(app, user)
+        drive = db.session.get(Drive, drive_id)
+        stored = wb.create_board(user_obj, drive, "Board")
+        fid = stored.id
+        wb.save_board(stored, wb.load(stored), note="explicit",
+                      source="editor", force_checkpoint=True)
+        assert FileVersion.query.filter_by(file_id=fid).count() == 1
+        for _ in range(2):
+            fresh = db.session.get(StoredFile, fid)
+            wb.save_board(fresh, wb.load(fresh), note="burst",
+                          source="editor")
+        assert FileVersion.query.filter_by(file_id=fid).count() == 1

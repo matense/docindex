@@ -1632,3 +1632,33 @@ def test_safe_changed_path_allows_plain_leaf(app, tmp_path):
     _path, target = service._safe_changed_path(
         str(tmp_path), "ok.txt", {"ok.txt"})
     assert target.name == "ok.txt"
+
+# --- Neon V2 Block 1, Task 1.5 (P1-REL-4: per-repo lock) ---
+
+def test_gitsync_repo_lock_serializes():
+    """Same repository shares one lock (concurrent entry blocked while
+    held); different repositories get different locks."""
+    import threading
+    service = _module().service
+    repo = SimpleNamespace(id=7, path="/tmp/fake-repo")
+    assert service._repo_lock(repo) is service._repo_lock(repo)
+    other = SimpleNamespace(id=8, path="/tmp/other-repo")
+    assert service._repo_lock(repo) is not service._repo_lock(other)
+    entered = threading.Event()
+    release = threading.Event()
+
+    def holder():
+        with service._repo_lock(repo):
+            entered.set()
+            assert release.wait(timeout=10)
+
+    thread = threading.Thread(target=holder)
+    thread.start()
+    assert entered.wait(timeout=10)
+    # main thread cannot acquire while the worker holds it
+    assert service._repo_lock(repo).acquire(timeout=2) is False
+    release.set()
+    thread.join(timeout=10)
+    assert not thread.is_alive()
+    assert service._repo_lock(repo).acquire(timeout=5) is True
+    service._repo_lock(repo).release()
