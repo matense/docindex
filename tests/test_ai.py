@@ -43,3 +43,34 @@ def test_ai_sidebar_parity_active_delete_live(auth_client):
     # the session announces create/delete/branch/summarize mutations
     assert "docindex:chat-convs-changed" in core
 
+# ---------------------------------------------------------------------------
+# Task 2.2: user_message_id on send + live footer order
+# ---------------------------------------------------------------------------
+
+def test_chat_post_returns_user_message_id_for_branching(auth_client, app):
+    _enable_ai(app)
+    with patch("app.services.ai_service.chat_completion",
+               side_effect=_answers("hi there")):
+        resp = auth_client.post("/ai/chat", json={"message": "hello ai"})
+    assert resp.status_code == 200
+    data = resp.get_json()
+    assert isinstance(data.get("user_message_id"), int)
+    with app.app_context():
+        from app.models import ChatMessage
+        msg = db.session.get(ChatMessage, data["user_message_id"])
+        assert msg is not None and msg.role == "user"
+    # the id is branch-usable immediately, no reload needed
+    r2 = auth_client.post(
+        f"/ai/conversations/{data['conversation_id']}/branch",
+        json={"up_to_message_id": data["user_message_id"]})
+    assert r2.status_code == 200
+
+
+def test_live_bubble_footer_order_before_actions():
+    core = _read("app/static/js/ai_core.js")
+    body = core.split("function addMetaFooter")[1].split(
+        "\n        function ")[0]
+    assert "ai-msg-actions" in body
+    assert "insertBefore" in body
+
+# ---------------------------------------------------------------------------

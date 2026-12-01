@@ -722,6 +722,8 @@ def chat():
     db.session.refresh(task)
     return jsonify({"ok": True, "task": _task_json(task),
                     "conversation_id": conv_id,
+                    "user_message_id": getattr(task, "_user_message_id",
+                                               None),
                     "stream_url": f"/ai/tasks/{task.id}/stream"})
 
 

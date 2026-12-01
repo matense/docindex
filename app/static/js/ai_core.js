@@ -231,6 +231,9 @@
         function addBubbleActions(div, role, content, meta) {
             div._rawContent = content;
             const msgId = meta && meta.id ? meta.id : null;
+            // Updated once POST /ai/chat answers with the persisted id, so
+            // Branch works on a freshly sent message before any reconcile.
+            div._msgId = msgId;
             const bar = document.createElement('div');
             bar.className = 'ai-msg-actions';
             const copy = document.createElement('button');
@@ -262,14 +265,15 @@
                 branch.setAttribute('aria-label', 'Branch conversation here');
                 branch.innerHTML = '<i class="fas fa-code-branch"></i>';
                 branch.addEventListener('click', () => {
-                    if (!msgId || !conversationId) {
+                    const id = div._msgId || msgId;
+                    if (!id || !conversationId) {
                         if (window.uiToast) window.uiToast('Reopen the conversation to branch from here.', 'info');
                         return;
                     }
                     apiFetch('/ai/conversations/' + conversationId + '/branch', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrfToken() },
-                        body: JSON.stringify({ up_to_message_id: msgId }),
+                        body: JSON.stringify({ up_to_message_id: id }),
                     }, { silent: true }).then(res => {
                         if (res && res.id) {
                             loadConversation(res.id);
@@ -402,7 +406,12 @@
                     (u.estimated ? ' (estimated — provider did not report usage)' : ' (measured)');
                 footer.appendChild(tok);
             }
-            div.appendChild(footer);
+            // Live bubbles are finalized after their action bar exists;
+            // history bubbles get the footer first. Either way the footer
+            // sits above the actions for an identical DOM order.
+            const bar = div.querySelector(':scope > .ai-msg-actions');
+            if (bar) div.insertBefore(footer, bar);
+            else div.appendChild(footer);
         }
         function addReasoningLine(kind, content) {
             ensureReasoningBox();
@@ -1874,7 +1883,7 @@
         async function summarizeConversation() {
             if (!conversationId) {
                 if (window.uiAlert) window.uiAlert(
-                    'Open a conversation first â€” there is no history to summarize yet.',
+                    'Open a conversation first — there is no history to summarize yet.',
                     { title: 'Summarize & reset' });
                 return;
             }
@@ -2524,6 +2533,8 @@
                         return;
                     }
                     conversationId = data.conversation_id;
+                    if (data.user_message_id) echo._msgId = data.user_message_id;
+                    emitConvsChanged();  // sidebar picks up the new conversation
                     // Follow the run live: loading its fresh conversation
                     // restores the captured context and subscribes to the
                     // event stream — no reload needed.

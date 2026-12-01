@@ -202,8 +202,9 @@ def start_task(user, message, ctx=None, app=None, conversation_id=None,
     if ctx and ctx["context"].get("file_names"):
         display += "\n\n📎 " + ", ".join(ctx["context"]["file_names"])
 
-    db.session.add(ChatMessage(conversation_id=conv.id, role="user",
-                               content=display))
+    user_msg = ChatMessage(conversation_id=conv.id, role="user",
+                             content=display)
+    db.session.add(user_msg)
     app = app or current_app._get_current_object()
     if max_steps is None:
         max_steps = resolve_max_steps(user, app)
@@ -226,6 +227,9 @@ def start_task(user, message, ctx=None, app=None, conversation_id=None,
             _task_worker(task.id, app)
     else:
         _task_worker(task.id, app)
+    # Persisted id of the just-sent user message, so the client can offer
+    # Branch immediately without reloading the conversation first.
+    task._user_message_id = user_msg.id
     return task
 
 
