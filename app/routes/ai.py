@@ -1035,6 +1035,8 @@ def file_peek(file_id):
               .first())
     if not stored:
         return jsonify({"error": "Not found"}), 404
+    if stored.drive is not None and stored.drive.deleted_at is not None:
+        return jsonify({"error": "Not found"}), 404  # drive is trashed
     guarded = agent_service._file_guard_error(current_user, stored)
     if guarded:
         return jsonify({"error": guarded}), 403

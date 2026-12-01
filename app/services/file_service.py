@@ -629,6 +629,8 @@ def _writable_drive(user, drive_id, allow_none=False):
     drive = Drive.query.filter_by(id=drive_id, user_id=user.id).first()
     if drive is None:
         return None, "Drive not found."
+    if drive.deleted_at is not None:
+        return None, f"Drive '{drive.name}' is in the trash."
     if getattr(drive, "is_readonly", False):
         return None, f"Drive '{drive.name}' is read-only."
     return drive, None
@@ -640,8 +642,12 @@ def _owned_folder(user, drive, folder_id):
     folder = Folder.query.filter_by(id=folder_id, user_id=user.id).first()
     if folder is None:
         return None, "Folder not found."
+    if folder.deleted_at is not None:
+        return None, "Folder is in the trash."
     if drive is not None and folder.drive_id != drive.id:
         return None, "Folder is not in that drive."
+    if folder.drive is not None and folder.drive.deleted_at is not None:
+        return None, f"Drive '{folder.drive.name}' is in the trash."
     if folder.drive is not None and getattr(folder.drive, "is_readonly",
                                                   False):
         return None, f"Folder '{folder.name}' is read-only."

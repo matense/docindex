@@ -590,6 +590,8 @@ def similar(file_id):
     if (stored is None or stored.user_id != current_user.id
             or stored.deleted_at is not None):
         return jsonify({"error": "Not found."}), 404
+    if stored.drive is not None and stored.drive.deleted_at is not None:
+        return jsonify({"error": "Not found."}), 404  # drive is trashed
     if not embedding_service.embeddings_available(current_user):
         return jsonify({"error": "Semantic search is off (AI_EMBEDDING_MODEL empty).",
                         "files": []}), 400
@@ -613,6 +615,8 @@ def file_summary(file_id):
     if (stored is None or stored.user_id != current_user.id
             or stored.deleted_at is not None):
         return jsonify({"error": "Not found."}), 404
+    if stored.drive is not None and stored.drive.deleted_at is not None:
+        return jsonify({"error": "Not found."}), 404  # drive is trashed
     index = FileIndex.query.filter_by(file_id=stored.id).first()
     desc = file_service.describe_for_chat(stored)
     data = {

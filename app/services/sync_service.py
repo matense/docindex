@@ -822,9 +822,18 @@ def sync_drive(drive, job=None):
                 synchronize_session=False)
 
     # Folders that vanished from disk (deepest first so children go first).
+    # Trashed files are invisible to the scan above but still point at
+    # their folder: detach them first, or the folder delete cascades
+    # (delete-orphan) and removes their rows â€” and their history â€” behind
+    # purge bookkeeping, leaving orphan idx rows (P0-MOD-9).
     for rel in sorted(set(existing_folders) - seen_folders,
                       key=lambda p: p.count(os.sep), reverse=True):
-        db.session.delete(existing_folders[rel])
+        folder = existing_folders[rel]
+        for f in StoredFile.query.filter_by(
+                drive_id=drive.id, folder_id=folder.id).filter(
+                StoredFile.deleted_at.isnot(None)).all():
+            f.folder_id = None
+        db.session.delete(folder)
 
     drive.last_synced_at = utcnow()
     drive.last_sync_stats = json.dumps(stats)

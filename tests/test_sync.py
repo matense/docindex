@@ -2,11 +2,12 @@
 
 import io
 import os
+import shutil
 
 import pytest
 
 from app.extensions import db
-from app.models import Drive, Folder, StoredFile, User
+from app.models import Drive, Folder, StoredFile, User, utcnow
 from app.services import agent_service, file_service, search_service, sync_service
 
 
@@ -992,3 +993,28 @@ def test_replace_with_upload_same_dir_temp(auth_client, app, local_folder,
     with app.app_context():
         stored = db.session.get(StoredFile, fid)
         assert open(stored.source_path, "rb").read() == b"new data"
+
+# --- Neon V2 Block 1, Task 1.4 (P0-MOD-9 cross-DB orphan on folder cascade) ---
+
+def test_sync_vanished_folder_preserves_trashed_files(auth_client, app,
+                                                     local_folder):
+    """Deleting a vanished folder must not cascade-delete trashed files
+    behind purge bookkeeping: they are detached to the drive root first."""
+    _sync_create(auth_client, local_folder)
+    with app.app_context():
+        drive = Drive.query.filter(Drive.source_path.isnot(None)).one()
+        folder = Folder.query.filter_by(drive_id=drive.id,
+                                        name="docs").one()
+        inner = StoredFile.query.filter_by(name="inner.txt").one()
+        inner.deleted_at = utcnow()
+        db.session.commit()
+        drive_id, folder_id, file_id = drive.id, folder.id, inner.id
+    shutil.rmtree(os.path.join(local_folder, "docs"))
+    with app.app_context():
+        drive = db.session.get(Drive, drive_id)
+        sync_service.sync_drive(drive)
+    with app.app_context():
+        assert db.session.get(Folder, folder_id) is None
+        stored = db.session.get(StoredFile, file_id)
+        assert stored is not None  # trashed file survives the folder
+        assert stored.folder_id is None  # ...detached to the drive root
