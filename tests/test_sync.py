@@ -1018,3 +1018,27 @@ def test_sync_vanished_folder_preserves_trashed_files(auth_client, app,
         stored = db.session.get(StoredFile, file_id)
         assert stored is not None  # trashed file survives the folder
         assert stored.folder_id is None  # ...detached to the drive root
+
+# --- Neon V2 Block 1, Task 1.6 (P1-PERF-3: cancel checkpoints in sync loops) ---
+
+def test_sync_cancel_aborts_inside_thumbnail_loop(auth_client, app,
+                                                 local_folder, monkeypatch):
+    """A cancelled job must abort inside the thumbnail loop (not run to
+    the end appearing frozen)."""
+    from PIL import Image
+    _sync_create(auth_client, local_folder)
+    Image.new("RGB", (4, 4), "red").save(
+        os.path.join(local_folder, "pic.png"))
+    with app.app_context():
+        drive = Drive.query.filter(
+            Drive.source_path.isnot(None)).one()
+        job = sync_service._SyncJob(drive.id, drive.name)
+        real_thumb = file_service._make_thumbnail
+
+        def _cancel_once(path, stored_name):
+            job.cancel()
+            return real_thumb(path, stored_name)
+
+        monkeypatch.setattr(file_service, "_make_thumbnail", _cancel_once)
+        with pytest.raises(sync_service._SyncCancelled):
+            sync_service.sync_drive(drive, job=job)

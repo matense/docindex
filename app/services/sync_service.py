@@ -731,6 +731,8 @@ def sync_drive(drive, job=None):
             job.processed += 1
 
     for path, stored_name in thumbnails:
+        if job:
+            job.checkpoint()  # Pause/Stop stays responsive on huge folders
         file_service._make_thumbnail(path, stored_name)
 
     # -- Phase 2: apply the changes. Only fast DB statements run between a
@@ -756,6 +758,8 @@ def sync_drive(drive, job=None):
             pending = 0
 
     for rel, rel_dir, stored in adds:
+        if job:
+            job.checkpoint()
         parent = existing_folders.get(rel_dir)
         stored.folder_id = parent.id if parent else None
         db.session.add(stored)
@@ -768,6 +772,8 @@ def sync_drive(drive, job=None):
         if drive.is_shared:
             file_service.refresh_shadow(stored)
     for stored, checksum, size in updates:
+        if job:
+            job.checkpoint()
         if drive.is_shared:
             # Another writer (editor save) may hold the file: skip and
             # pick it up on the next sync instead of racing it.
@@ -824,7 +830,7 @@ def sync_drive(drive, job=None):
     # Folders that vanished from disk (deepest first so children go first).
     # Trashed files are invisible to the scan above but still point at
     # their folder: detach them first, or the folder delete cascades
-    # (delete-orphan) and removes their rows â€” and their history â€” behind
+    # (delete-orphan) and removes their rows — and their history — behind
     # purge bookkeeping, leaving orphan idx rows (P0-MOD-9).
     for rel in sorted(set(existing_folders) - seen_folders,
                       key=lambda p: p.count(os.sep), reverse=True):

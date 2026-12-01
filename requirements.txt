@@ -17,6 +17,7 @@ xlrd==2.0.1
 Pillow==12.3.0
 pytesseract==0.3.10
 pandas==3.1.0
+numpy==2.5.3
 cryptography==50.0.2
 dulwich==1.2.19
 merge3==1.0.0

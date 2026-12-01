@@ -366,7 +366,8 @@ def run_job(drive, job=None, workers=1, overwrite=False, app=None):
         raise ValueError("AI is not configured. Add a connection in AI Settings.")
 
     from sqlalchemy.orm import selectinload
-    files = (StoredFile.query.options(selectinload(StoredFile.index))
+    files = (StoredFile.query.options(
+        selectinload(StoredFile.index).defer(FileIndex.extracted_text))
              .filter_by(drive_id=drive.id)
              .filter(StoredFile.deleted_at.is_(None))
              .order_by(StoredFile.id).all())

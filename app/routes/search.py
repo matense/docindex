@@ -3,7 +3,7 @@ from flask_login import current_user, login_required
 from markupsafe import escape
 from sqlalchemy.orm import selectinload
 
-from ..models import Drive, StoredFile
+from ..models import Drive, FileIndex, StoredFile
 from ..services import drive_service, embedding_service, hashtag_service, search_service
 
 bp = Blueprint("search", __name__)
@@ -31,7 +31,8 @@ def results():
                 current_user, query, limit=50, mode=mode, drive=drive)
             ids = [r["file_id"] for r in adv["results"]]
             files = {f.id: f for f in StoredFile.query.options(
-                selectinload(StoredFile.index)).filter(
+                selectinload(StoredFile.index).defer(
+                    FileIndex.extracted_text)).filter(
                 StoredFile.id.in_(ids)).all()} if ids else {}
             results = []
             for r in adv["results"]:

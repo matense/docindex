@@ -277,7 +277,7 @@ def index_file(file_id, app=None):
             # Re-check on a fresh read: the file/drive may have been
             # removed by a concurrent delete while extraction ran. A
             # fresh query (not the identity map, which may hold a stale
-            # copy) sees the committed truth on this very connection â€”
+            # copy) sees the committed truth on this very connection —
             # no second Session involved (under single-connection pools
             # a second Session shares this transaction and its close()
             # would roll back our own writes).
@@ -318,16 +318,18 @@ _queue_paused = False
 def enqueue_index(file_ids):
     """Persist pending jobs for the given files (deduped, skips missing or
     trashed files). Returns how many jobs were created."""
+    ids = list(dict.fromkeys(file_ids))
+    if not ids:
+        return 0
+    present = {f.id for f in StoredFile.query.filter(
+        StoredFile.id.in_(ids),
+        StoredFile.deleted_at.is_(None)).all()}
+    busy = {j.file_id for j in IndexJob.query.filter(
+        IndexJob.file_id.in_(ids),
+        IndexJob.status.in_(("pending", "running"))).all()}
     created = 0
-    for fid in file_ids:
-        stored = db.session.get(StoredFile, fid)
-        if not stored or stored.deleted_at is not None:
-            continue
-        exists = (IndexJob.query
-                  .filter(IndexJob.file_id == fid,
-                          IndexJob.status.in_(("pending", "running")))
-                  .first())
-        if exists:
+    for fid in ids:
+        if fid not in present or fid in busy:
             continue
         db.session.add(IndexJob(file_id=fid, status="pending"))
         created += 1

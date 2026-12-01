@@ -553,7 +553,8 @@ def search_advanced(user, query=None, *, sort="relevance", offset=0, limit=10,
         dict(params, lim=limit, off=offset)).all()
 
     files = {f.id: f for f in StoredFile.query.options(
-        selectinload(StoredFile.index)).filter(
+        selectinload(StoredFile.index).defer(
+            FileIndex.extracted_text)).filter(
         StoredFile.id.in_([r.fid for r in rows])).all()} if rows else {}
     results = []
     for r in rows:
