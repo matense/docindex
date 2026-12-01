@@ -2155,3 +2155,13 @@ def test_notebook_focusout_tab_stays_debounced():
         assert "focusout" in body, name
         assert "wrap.contains(" in body, name
         assert "save(false)" in body, name
+
+# --- Neon V2 Block 3, Task 3.3 (Plot-as-Chart only; no Split view) ---
+
+def test_pyrun_output_offers_plot_as_chart():
+    body = _js_fn_body(_nb_src(), "paintPyrunOutput")
+    assert "Plot as Chart cell" in body
+    assert "savePyrunAsChart(cell, rows)" in body
+    chart = _js_fn_body(_nb_src(), "savePyrunAsChart")
+    assert "newCell(\"chart\")" in chart
+    assert "datasets" in chart and "labels" in chart

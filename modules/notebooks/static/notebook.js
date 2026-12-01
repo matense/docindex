@@ -1613,6 +1613,32 @@
             render();
             scheduleSave();
         }
+        function savePyrunAsChart(cell, rows) {
+            const headers = [];
+            rows.forEach((r) => Object.keys(r).forEach((k) => {
+                if (headers.indexOf(k) === -1) headers.push(k);
+            }));
+            const sample = rows.slice(0, 200);
+            const chart = newCell("chart");
+            chart.meta.chart = chart.meta.chart || {};
+            chart.meta.chart.kind = "bar";
+            chart.meta.chart.labels = sample.map((r) => {
+                const v = r[headers[0]];
+                return v === null || v === undefined ? "" : String(v);
+            });
+            chart.meta.chart.datasets = headers.slice(1).map((h) => ({
+                label: h,
+                data: sample.map((r) => {
+                    const n = Number(r[h]);
+                    return Number.isFinite(n) ? n : null;
+                }),
+            })).filter((ds) => ds.data.some((v) => v !== null));
+            const i = doc.cells.indexOf(cell);
+            pushUndo("plot pyrun output as chart");
+            doc.cells.splice(i >= 0 ? i + 1 : doc.cells.length, 0, chart);
+            render();
+            scheduleSave();
+        }
         function paintPyrunOutput(wrap, cell) {
             const box = wrap.querySelector(".nb-pyrun-output");
             if (!box) return;
@@ -1644,6 +1670,15 @@
                 saveBtn.addEventListener("click",
                     () => savePyrunAsTable(cell, rows));
                 box.appendChild(saveBtn);
+                const plotBtn = el("button",
+                    "btn btn-ghost btn-xs gap-1");
+                plotBtn.type = "button";
+                plotBtn.textContent = "Plot as Chart cell";
+                plotBtn.title = "Insert the result as a chart cell below " +
+                    "(first column as labels, numeric columns as series)";
+                plotBtn.addEventListener("click",
+                    () => savePyrunAsChart(cell, rows));
+                box.appendChild(plotBtn);
             } else {
                 // Plain-text results render verbatim (real line breaks, no
                 // JSON quoting); anything else keeps compact JSON form.
