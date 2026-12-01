@@ -213,20 +213,127 @@
         function dashboardsEnabled() {
             return !!document.querySelector('a[href^="/m/dashboards"]');
         }
-        function insertInNotebook(content) {
-            copyWithToast(content || '');  // payload ready in the clipboard
-            const f = window.currentFile;
-            if (f && f.id && /\.pdocnb$/i.test(f.name || '')) {
-                if (window.spaNavigate) window.spaNavigate('/file/' + f.id + '/view');
-            } else if (window.spaNavigate) {
-                window.spaNavigate('/m/notebooks/');
-            }
-            if (window.uiToast) window.uiToast('Answer copied — paste it as a new cell in the notebook.', 'info');
+        // Real 1-click bridges (Block 2.3): insert/pin the answer into a
+        // module file through the bridge APIs — no more clipboard stubs.
+        function closeBridgePopover() {
+            const old = document.querySelector('.ai-bridge-pop');
+            if (old) old.remove();
+            document.removeEventListener('click', closeBridgePopoverOutside, true);
         }
-        function pinToDashboard(content) {
-            copyWithToast(content || '');  // payload ready in the clipboard
-            if (window.spaNavigate) window.spaNavigate('/m/dashboards/');
-            if (window.uiToast) window.uiToast('Answer copied — create a card from it in the dashboard.', 'info');
+        function closeBridgePopoverOutside(e) {
+            if (!e.target.closest || !e.target.closest('.ai-bridge-pop')) closeBridgePopover();
+        }
+        function escHtml(s) {
+            return String(s == null ? '' : s)
+                .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        }
+        function positionBridgePopover(anchorBtn, pop) {
+            let left = 8, top = window.innerHeight - 260;
+            if (anchorBtn && anchorBtn.getBoundingClientRect) {
+                const r = anchorBtn.getBoundingClientRect();
+                left = Math.min(window.innerWidth - 300, Math.max(8, r.left - 120));
+                top = Math.min(window.innerHeight - 260, r.bottom + 6);
+            }
+            pop.style.left = left + 'px';
+            pop.style.top = Math.max(8, top) + 'px';
+        }
+        function bridgePost(url, body) {
+            return fetch(url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrfToken() },
+                body: JSON.stringify(body),
+            }).then(resp => resp.json().catch(() => ({})).then(data => ({ status: resp.status, data })));
+        }
+        async function openBridgePopover(anchorBtn, kind, content) {
+            // kind: 'notebook' (cell) | 'dashboard' (card)
+            closeBridgePopover();
+            const isNb = kind === 'notebook';
+            const pop = document.createElement('div');
+            pop.className = 'ai-bridge-pop glass-menu';
+            pop.innerHTML = '<div class="text-xs font-bold opacity-70">' +
+                (isNb ? 'Insert in Notebook' : 'Pin to Dashboard') + '</div>' +
+                '<div class="text-xs opacity-50">Loading targets…</div>';
+            document.body.appendChild(pop);
+            positionBridgePopover(anchorBtn, pop);
+            setTimeout(() => document.addEventListener('click', closeBridgePopoverOutside, true), 0);
+            let targets = null;
+            try {
+                const resp = await fetch('/ai/bridge-targets');
+                targets = await resp.json().catch(() => null);
+            } catch (e) { targets = null; }
+            if (!pop.isConnected) return;
+            const enabled = targets && (isNb ? targets.notebooks_enabled : targets.dashboards_enabled);
+            const list = targets ? (isNb ? targets.notebooks : targets.dashboards) || [] : [];
+            if (!enabled) {
+                // Module off: keep the old clipboard fallback, loudly.
+                copyWithToast(content || '');
+                if (window.uiToast) window.uiToast(
+                    (isNb ? 'Notebooks' : 'Dashboards') + ' module is disabled — answer copied instead.', 'info');
+                closeBridgePopover();
+                return;
+            }
+            const current = window.currentFile;
+            const currentOk = current && current.id &&
+                (isNb ? /\.pdocnb$/i.test(current.name || '') : /\.pdash$/i.test(current.name || ''));
+            const types = isNb ? ['markdown', 'table', 'code'] : ['markdown', 'kpi', 'table'];
+            pop.innerHTML = '<div class="text-xs font-bold opacity-70">' +
+                (isNb ? 'Insert in Notebook' : 'Pin to Dashboard') + '</div>' +
+                '<label class="text-xs opacity-60">Target<select class="select select-bordered select-xs w-full mt-1 ai-bridge-target">' +
+                list.map(t => '<option value="' + t.id + '"' +
+                    (currentOk && t.id === current.id ? ' selected' : '') + '>' +
+                    escHtml(t.name + (t.drive_name ? ' · ' + t.drive_name : '')) + '</option>').join('') +
+                '<option value="new"' + (currentOk ? '' : ' selected') + '>' +
+                (isNb ? '＋ New notebook…' : '＋ New dashboard…') + '</option></select></label>' +
+                '<label class="text-xs opacity-60">Type<select class="select select-bordered select-xs w-full mt-1 ai-bridge-type">' +
+                types.map(t => '<option value="' + t + '">' + t + '</option>').join('') +
+                '</select></label>' +
+                '<label class="text-xs opacity-60 ai-bridge-title-row">Title' +
+                '<input class="input input-bordered input-xs w-full mt-1 ai-bridge-title" placeholder="Answer"></label>' +
+                '<div class="ai-bridge-err text-xs text-error hidden"></div>' +
+                '<button type="button" class="btn btn-primary btn-xs ai-bridge-go">Insert</button>';
+            const targetSel = pop.querySelector('.ai-bridge-target');
+            const titleRow = pop.querySelector('.ai-bridge-title-row');
+            const syncTitleRow = () => {
+                titleRow.style.display = (!isNb || targetSel.value === 'new') ? '' : 'none';
+            };
+            targetSel.addEventListener('change', syncTitleRow);
+            syncTitleRow();
+            pop.querySelector('.ai-bridge-go').addEventListener('click', async () => {
+                const errEl = pop.querySelector('.ai-bridge-err');
+                errEl.classList.add('hidden');
+                const body = isNb
+                    ? { notebook_id: targetSel.value === 'new' ? 'new' : Number(targetSel.value),
+                        new_title: pop.querySelector('.ai-bridge-title').value,
+                        cell_type: pop.querySelector('.ai-bridge-type').value, content }
+                    : { dashboard_id: targetSel.value === 'new' ? 'new' : Number(targetSel.value),
+                        new_title: pop.querySelector('.ai-bridge-title').value,
+                        title: pop.querySelector('.ai-bridge-title').value,
+                        card_type: pop.querySelector('.ai-bridge-type').value, content };
+                const { status, data } = await bridgePost(
+                    isNb ? '/ai/insert-in-notebook' : '/ai/pin-to-dashboard', body);
+                if (!pop.isConnected) return;
+                if (status !== 200 || !data || !data.ok) {
+                    errEl.textContent = (data && data.error) || 'Insertion failed.';
+                    errEl.classList.remove('hidden');
+                    return;
+                }
+                pop.innerHTML = '<div class="text-xs font-bold text-success">✓ ' +
+                    (isNb ? 'Cell inserted.' : 'Card pinned.') + '</div>' +
+                    '<button type="button" class="btn btn-primary btn-xs ai-bridge-open">Open file →</button>';
+                pop.querySelector('.ai-bridge-open').addEventListener('click', () => {
+                    closeBridgePopover();
+                    if (window.spaNavigate) window.spaNavigate(data.url);
+                    else window.location.href = data.url;
+                });
+                if (window.uiToast) window.uiToast(isNb ? 'Cell inserted.' : 'Card pinned.', 'success');
+            });
+        }
+        function insertInNotebook(content, anchorBtn) {
+            openBridgePopover(anchorBtn && anchorBtn.getBoundingClientRect ? anchorBtn : null, 'notebook', content);
+        }
+        function pinToDashboard(content, anchorBtn) {
+            openBridgePopover(anchorBtn && anchorBtn.getBoundingClientRect ? anchorBtn : null, 'dashboard', content);
         }
         function addBubbleActions(div, role, content, meta) {
             div._rawContent = content;
@@ -296,19 +403,19 @@
                 const nb = document.createElement('button');
                 nb.type = 'button';
                 nb.className = 'ai-msg-btn';
-                nb.title = 'Insert in Notebook — copy this answer and open the notebook';
+                nb.title = 'Insert in Notebook — insert this answer as a cell';
                 nb.setAttribute('aria-label', 'Insert in Notebook');
                 nb.innerHTML = '<i class="fas fa-book-open"></i>';
-                nb.addEventListener('click', () => insertInNotebook(div._rawContent || ''));
+                nb.addEventListener('click', () => insertInNotebook(div._rawContent || '', nb));
                 bar.appendChild(nb);
                 const pin = document.createElement('button');
                 pin.type = 'button';
                 pin.className = 'ai-msg-btn';
                 pin.innerHTML = '<i class="fas fa-thumbtack"></i>';
                 if (dashboardsEnabled()) {
-                    pin.title = 'Pin to Dashboard — copy this answer and open dashboards';
+                    pin.title = 'Pin to Dashboard — pin this answer as a card';
                     pin.setAttribute('aria-label', 'Pin to Dashboard');
-                    pin.addEventListener('click', () => pinToDashboard(div._rawContent || ''));
+                    pin.addEventListener('click', () => pinToDashboard(div._rawContent || '', pin));
                 } else {
                     pin.disabled = true;
                     pin.title = 'Pin to Dashboard (dashboards module is disabled)';

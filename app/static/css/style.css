@@ -3186,6 +3186,18 @@ figure.nb-figure figcaption {
     display: inline-flex;
 }
 
+.ai-bridge-pop {
+    position: fixed;
+    z-index: 120;
+    width: 290px;
+    max-width: calc(100vw - 16px);
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    font-size: 12px;
+}
+
 .ai-conv-ico {
     width: 30px;
     height: 30px;

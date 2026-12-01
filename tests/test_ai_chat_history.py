@@ -1058,11 +1058,13 @@ def test_cross_module_actions_fail_closed_when_disabled():
     assert "dashboardsEnabled" in src
     assert 'a[href^="/m/dashboards"]' in src
     # ...and fails closed with a clear reason when off (never a dead button).
-    assert "dashboards module is disabled" in src
-    # Neither cross-module action invents a new server API: the chat opens
-    # the existing module surfaces with the payload ready (clipboard).
-    assert "copyWithToast" in src
-    assert "/m/notebooks/" in src and "/m/dashboards/" in src
+    assert "module is disabled" in src
+    # Cross-module actions go through the real bridge APIs (Block 2.3),
+    # not clipboard redirects: target picker popover, insert, pin.
+    assert "/ai/bridge-targets" in src
+    assert "/ai/insert-in-notebook" in src
+    assert "/ai/pin-to-dashboard" in src
+    assert "ai-bridge-pop" in src
 
 
 @pytest.mark.parametrize("err", [

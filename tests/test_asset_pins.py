@@ -6,10 +6,11 @@ stale pins, then the templates/JS are bumped to match. The dashboards-style
 bumped or added pin.
 
 Inventory (old -> new):
-  base.html: ui.js 1->2, ai_common.js 3->4, ai_core.js 6->7, style.css 18->19,
+  base.html: ui.js 1->2, ai_common.js 3->4, ai_core.js 6->7->8 (Block 2.3
+    bridges), style.css 18->19->20 (Block 2.1 sidebar/bridge styles),
     ai_chat.js 21->22, ai_tasks_widget.js 2->3, sync_widget.js 6->7,
     automation_runs_widget.js 2->3, spa.js 1->2, main.js none->1 (added)
-  search/ai.html: ai_page.js 20->21
+  search/ai.html: ai_page.js 20->21->22 (Block 2.1 parity)
   drive/view.html: hashtags.js 5->6, caption.js 2->3
   drive/drive.html + automation list/editor: automation.css 6->7
   notebooks/edit.html: notebook.js 13->14
@@ -176,8 +177,8 @@ def test_base_shell_core_pins(auth_client, app, user):
     assert "js/ui.js?v=2" in html
     assert "js/main.js?v=1" in html
     assert "js/ai_common.js?v=4" in html
-    assert "js/ai_core.js?v=7" in html
-    assert "css/style.css?v=19" in html
+    assert "js/ai_core.js?v=8" in html
+    assert "css/style.css?v=20" in html
     assert "js/sync_widget.js?v=7" in html
     assert "js/spa.js?v=2" in html
 
@@ -196,7 +197,7 @@ def test_base_shell_automation_pins(auth_client, app, user, all_modules):
 
 def test_search_ai_page_pin(auth_client, app, user):
     html = auth_client.get("/search?mode=ai").data.decode()
-    assert "js/ai_page.js?v=21" in html
+    assert "js/ai_page.js?v=22" in html
 
 
 # ---------------------------------------------------------------------------

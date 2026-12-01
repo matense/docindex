@@ -43,7 +43,7 @@
     <!-- DOMPurify: sanitize model markdown before innerHTML (XSS guard, vendored) -->
     <script src="{{ url_for('static', filename='vendor/dompurify/3.1.6/purify.min.js') }}" defer></script>
     <script src="{{ url_for('static', filename='js/ai_common.js') }}?v=4" defer></script>
-    <script src="{{ url_for('static', filename='js/ai_core.js') }}?v=7" defer></script>
+    <script src="{{ url_for('static', filename='js/ai_core.js') }}?v=8" defer></script>
 
     {% if current_user.is_authenticated and current_drive %}
     <script>
@@ -53,7 +53,7 @@
     </script>
     {% endif %}
 
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=19">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=20">
     {% block head %}{% endblock %}
 </head>
 <body class="h-screen w-screen m-0 p-0 overflow-hidden text-base-content animated-background {{ 'static-background' if current_user.is_authenticated and current_user.static_background }} {{ 'perf-mode' if current_user.is_authenticated and current_user.perf_mode }} {{ 'shift-enter-send' if current_user.is_authenticated and current_user.shift_enter_to_send }} {{ 'search-hero-mode' if request.endpoint == 'search.results' and (not request.args.get('q', '').strip() or request.args.get('mode') == 'ai') }}" id="app-body">

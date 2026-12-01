@@ -74,3 +74,80 @@ def test_live_bubble_footer_order_before_actions():
     assert "insertBefore" in body
 
 # ---------------------------------------------------------------------------
+# Task 2.3: real 1-click bridges (insert in notebook, pin to dashboard)
+# ---------------------------------------------------------------------------
+
+def _enable_modules(app, *names):
+    from app.models import ModuleState
+    with app.app_context():
+        for n in names:
+            db.session.add(ModuleState(name=n, enabled=True))
+        db.session.commit()
+
+
+def test_insert_in_notebook_bridge_creates_cell(auth_client, app, user):
+    from app.models import StoredFile
+    _enable_modules(app, "notebooks")
+    auth_client.post("/drives/create", data={"name": "Personal"},
+                     follow_redirects=True)
+    r = auth_client.post("/ai/insert-in-notebook", json={
+        "notebook_id": "new", "new_title": "From chat",
+        "cell_type": "markdown", "content": "# hello from chat"})
+    assert r.status_code == 200
+    body = r.get_json()
+    assert body["ok"] is True and body["cell_id"]
+    with app.app_context():
+        stored = db.session.get(StoredFile, body["file_id"])
+        assert stored is not None and stored.extension == "pdocnb"
+        from docindex_module_notebooks import doc as nb_doc
+        assert any(c["id"] == body["cell_id"]
+                   for c in nb_doc.load(stored)["cells"])
+    r2 = auth_client.post("/ai/insert-in-notebook", json={
+        "notebook_id": body["file_id"], "cell_type": "code",
+        "content": "print(1)"})
+    assert r2.status_code == 200
+    assert r2.get_json()["file_id"] == body["file_id"]
+
+
+def test_insert_in_notebook_bridge_closed_when_disabled(auth_client, app):
+    r = auth_client.post("/ai/insert-in-notebook", json={
+        "notebook_id": "new", "cell_type": "markdown", "content": "x"})
+    assert r.status_code in (400, 403)
+
+
+def test_pin_to_dashboard_bridge_creates_card(auth_client, app, user):
+    _enable_modules(app, "dashboards")
+    auth_client.post("/drives/create", data={"name": "Personal"},
+                     follow_redirects=True)
+    r = auth_client.post("/ai/pin-to-dashboard", json={
+        "dashboard_id": "new", "new_title": "From chat",
+        "card_type": "markdown", "title": "Answer",
+        "content": "# pinned answer"})
+    assert r.status_code == 200
+    body = r.get_json()
+    assert body["ok"] is True and body["card_id"]
+    with app.app_context():
+        from app.models import StoredFile
+        stored = db.session.get(StoredFile, body["file_id"])
+        assert stored is not None and stored.extension == "pdash"
+        from docindex_module_dashboards import doc as dash_doc
+        assert any(c["id"] == body["card_id"]
+                   for c in dash_doc.load(stored)["cards"])
+
+
+def test_bridge_targets_lists_files(auth_client, app):
+    _enable_modules(app, "notebooks", "dashboards")
+    r = auth_client.get("/ai/bridge-targets")
+    assert r.status_code == 200
+    body = r.get_json()
+    assert body["notebooks_enabled"] is True
+    assert body["dashboards_enabled"] is True
+    assert isinstance(body["notebooks"], list)
+    assert isinstance(body["dashboards"], list)
+
+def test_bridges_use_inline_popover_not_clipboard_redirect():
+    core = _read("app/static/js/ai_core.js")
+    assert "/ai/bridge-targets" in core
+    assert "/ai/insert-in-notebook" in core
+    assert "/ai/pin-to-dashboard" in core
+    assert "ai-bridge-pop" in core
