@@ -382,8 +382,11 @@ _locks_guard = threading.Lock()
 #
 # DEPLOYMENT ASSUMPTION: single-worker gunicorn (Dockerfile runs
 # ``--workers 1 --threads 8``), so one process holds all threads and this
-# dict + the lock held across the whole check-and-mark-and-run section in
-# ``routes.run_cards`` is a correct mutual-exclusion guard. Moving to
+# dict + the short claim/settle sections is a correct mutual-exclusion
+# guard. The lock is never held across a card execution (routes.run_cards,
+# routes.run_card_stream and tools._settle_run all release it while the
+# card runs), so concurrent runs overlap freely and browser saves/polls
+# are never blocked behind a 30 s+ run. Moving to
 # ``--workers > 1`` would make the cap per-process only — promote this to
 # a DB/file lock first (e.g. SELECT ... FOR UPDATE on the dashboard row
 # or a lock file under the file store).

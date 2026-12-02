@@ -4980,3 +4980,82 @@ def test_prompt_growth_re_equalizes_card_rows():
                                        "dashboard.js")],
                          capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr
+
+# --- Neon V2 Block 5, Task 5.1: no lock held across card execution ---
+
+def test_tool_run_card_releases_lock_during_execution(app, user, enabled):
+    """While an AI-tool card run executes, other threads must be able to
+    acquire the dashboard lock (no worker-thread deadlock, no 30 s stalls
+    for browser saves/polls)."""
+    import threading
+    from unittest.mock import patch
+
+    from docindex_module_dashboards import engine as dash_engine
+    from docindex_module_dashboards import tools as dash_tools
+    drive_id = _drive(app, user)
+    fid = _create(app, user, drive_id)
+    with app.app_context():
+        stored = db.session.get(StoredFile, fid)
+        doc = dash_doc.load(stored)
+        card = dash_doc.new_card("markdown", title="T")
+        doc["cards"].append(card)
+        dash_doc.save_document(stored, doc)
+        cid = card["id"]
+    started = threading.Event()
+    finish = threading.Event()
+
+    def slow_run(stored_arg, target, user_id):
+        started.set()
+        assert finish.wait(timeout=15), "run_card was never released"
+        return ({"ok": True}, [], [])
+
+    def run_in_thread():
+        with app.app_context():
+            s = db.session.get(StoredFile, fid)
+            dash_tools._settle_run(s, cid, "run-1", user)
+
+    with patch.object(dash_engine, "run_card", side_effect=slow_run):
+        t = threading.Thread(target=run_in_thread)
+        t.start()
+        try:
+            assert started.wait(timeout=15), "run never started"
+            assert dash_engine.dashboard_lock(fid).acquire(blocking=False), \
+                "dashboard_lock held across run_card execution"
+            dash_engine.dashboard_lock(fid).release()
+        finally:
+            finish.set()
+            t.join(timeout=15)
+    assert not t.is_alive()
+
+
+def test_stream_settle_handles_deleted_card_cleanly(app, user, enabled):
+    """_settle_stream_card must not raise StopIteration on a deleted card
+    and must not clobber a newer run (stale runId)."""
+    from docindex_module_dashboards import routes as dash_routes
+    drive_id = _drive(app, user)
+    fid = _create(app, user, drive_id)
+    with app.app_context():
+        stored = db.session.get(StoredFile, fid)
+        doc = dash_doc.load(stored)
+        card = dash_doc.new_card("markdown", title="T")
+        doc["cards"].append(card)
+        dash_doc.save_document(stored, doc)
+        cid = card["id"]
+        # deleted card -> quiet no-op, no exception
+        doc["cards"] = []
+        dash_doc.save_document(stored, doc)
+        dash_routes._settle_stream_card(fid, cid, "done", {"v": 1}, [])
+        # superseded run -> newer result stands
+        doc = dash_doc.load(stored)
+        card = dash_doc.new_card("markdown", title="T2")
+        card["runId"] = "run-new"
+        card["status"] = "done"
+        card["result"] = {"v": 2}
+        doc["cards"].append(card)
+        dash_doc.save_document(stored, doc)
+        cid2 = card["id"]
+        dash_routes._settle_stream_card(fid, cid2, "done", {"v": 1}, [],
+                                        run_id="run-old")
+        live = dash_doc.load(db.session.get(StoredFile, fid))
+        kept = next(c for c in live["cards"] if c["id"] == cid2)
+        assert kept["result"] == {"v": 2}
