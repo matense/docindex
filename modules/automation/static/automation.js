@@ -2839,6 +2839,9 @@
             body.schedule_params = scheduleProfile.params || {};
             if (scheduleProfile.fileId) body.schedule_file_id = scheduleProfile.fileId;
         }
+        if (eventRuleTouched) {
+            body.trigger_event = eventRule;
+        }
         setSaved('A guardar…');
         // RAW fetch: the error alert shows data.error from the HTTP-error
         // body; apiFetch returns null on any HTTP error.
@@ -2865,6 +2868,60 @@
     // Schedule profile staging: null = untouched (never sent), otherwise
     // {params, fileId} included in the next save.
     let scheduleProfile = null;
+    // 6.1: event trigger rule staging — untouched until the popover
+    // Apply/Disable runs (never sent), then the rule dict (or null when
+    // cleared) rides the next save.
+    let eventRuleTouched = false;
+    let eventRule = null;
+    function readEventRule() {
+        try {
+            const raw = root.dataset.triggerEvent;
+            return raw ? JSON.parse(raw) : null;
+        } catch { return null; }
+    }
+    function effectiveEventRule() {
+        return eventRuleTouched ? eventRule : readEventRule();
+    }
+    function isEventPopOpen() {
+        const pop = document.getElementById('wf-event-pop');
+        return !!(pop && !pop.classList.contains('hidden'));
+    }
+    function refreshEventButton() {
+        const btn = document.getElementById('wf-event-trigger');
+        if (!btn) return;
+        const rule = effectiveEventRule();
+        const on = !!(rule && typeof rule === 'object');
+        btn.classList.toggle('btn-active', on);
+        btn.classList.toggle('text-warning', on);
+        btn.setAttribute('aria-expanded', isEventPopOpen() ? 'true' : 'false');
+        if (on) {
+            const bits = [rule.event === 'file.uploaded' ? 'upload'
+                : rule.event === 'file.synced' ? 'sync' : 'any event'];
+            if (rule.pattern) bits.push(rule.pattern);
+            if (rule.folder) bits.push('in ' + rule.folder);
+            btn.title = 'Event trigger: ' + bits.join(' ') + ' — click to edit';
+        } else {
+            btn.title = 'Run automatically on file events — uploads and drive syncs';
+        }
+    }
+    function fillEventPop() {
+        const rule = effectiveEventRule() || {};
+        const set = (id, v) => {
+            const el = document.getElementById(id);
+            if (el) el.value = v == null ? '' : String(v);
+        };
+        set('wf-evt-type', rule.event || 'any');
+        set('wf-evt-drive', rule.drive_id);
+        set('wf-evt-folder', rule.folder || '');
+        set('wf-evt-pattern', rule.pattern || '');
+    }
+    function setEventPop(open) {
+        const pop = document.getElementById('wf-event-pop');
+        if (!pop) return;
+        if (open) fillEventPop();
+        pop.classList.toggle('hidden', !open);
+        refreshEventButton();
+    }
     function setSaved(text) {
         const elm = document.getElementById('wf-saved');
         if (elm) elm.textContent = text;
@@ -3280,6 +3337,45 @@
                     window.uiToast('Schedule values staged — saving.', 'info');
                 },
             });
+        });
+
+        // 6.1: event trigger popover — Apply stages the rule, Disable
+        // stages a clear; both ride the next autosave via saveGraph.
+        refreshEventButton();
+        document.getElementById('wf-event-trigger').addEventListener('click', (e) => {
+            e.stopPropagation();
+            setEventPop(!isEventPopOpen());
+        });
+        document.getElementById('wf-evt-apply').addEventListener('click', () => {
+            const type = document.getElementById('wf-evt-type').value;
+            const drive = document.getElementById('wf-evt-drive').value;
+            const folder = document.getElementById('wf-evt-folder').value.trim();
+            const pattern = document.getElementById('wf-evt-pattern').value.trim();
+            const rule = { event: type };
+            if (drive) rule.drive_id = parseInt(drive, 10);
+            if (folder) rule.folder = folder;
+            if (pattern) rule.pattern = pattern;
+            eventRule = rule;
+            eventRuleTouched = true;
+            try { root.dataset.triggerEvent = JSON.stringify(rule); } catch { /* ignore */ }
+            setEventPop(false);
+            markDirty();
+            window.uiToast('Event trigger staged — saving.', 'info');
+        });
+        document.getElementById('wf-evt-clear').addEventListener('click', () => {
+            eventRule = null;
+            eventRuleTouched = true;
+            try { root.dataset.triggerEvent = ''; } catch { /* ignore */ }
+            setEventPop(false);
+            markDirty();
+        });
+        document.addEventListener('pointerdown', (e) => {
+            if (!isEventPopOpen()) return;
+            if (e.target.closest && e.target.closest('#wf-event-pop, #wf-event-trigger')) return;
+            setEventPop(false);
+        });
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && isEventPopOpen()) setEventPop(false);
         });
 
         document.getElementById('wf-run').addEventListener('click', async () => {

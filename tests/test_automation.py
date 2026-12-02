@@ -4391,6 +4391,69 @@ def test_event_fanout_bounded_on_large_sync(app, user, enabled,
         assert (models.AutomationRun.query
                 .filter_by(workflow_id=wf_id).count()) == 1
 
+# --- Neon V2 Block 6, Task 6.1: event trigger rule in editor save ---
+
+def test_automation_save_persists_trigger_event_rule(auth_client, app, user,
+                                                    enabled):
+    wf_id = _workflow(app, user)
+    drive_id = _drive(app, user)
+    rule = {"event": "file.uploaded", "drive_id": drive_id,
+            "folder": "Invoices", "pattern": "*.csv"}
+    resp = auth_client.post(f"/m/automation/{wf_id}/save",
+                            json={"graph": _text_graph(),
+                                  "trigger_event": rule})
+    assert resp.get_json() == {"ok": True}
+    with app.app_context():
+        wf = db.session.get(models.AutomationWorkflow, wf_id)
+        assert json.loads(wf.trigger_event) == rule
+    # Editor exposes the rule + popover hooks for the toolbar.
+    html = auth_client.get(f"/m/automation/{wf_id}").data.decode()
+    assert "data-trigger-event" in html
+    assert "wf-evt-type" in html
+    assert "wf-evt-drive" in html
+    assert "wf-evt-folder" in html
+    assert "wf-evt-pattern" in html
+    # Clearing with null removes the rule.
+    resp = auth_client.post(f"/m/automation/{wf_id}/save",
+                            json={"graph": _text_graph(),
+                                  "trigger_event": None})
+    assert resp.get_json() == {"ok": True}
+    with app.app_context():
+        assert (db.session.get(models.AutomationWorkflow, wf_id)
+                .trigger_event is None)
+    # Unknown event types are rejected.
+    resp = auth_client.post(f"/m/automation/{wf_id}/save",
+                            json={"graph": _text_graph(),
+                                  "trigger_event": {"event": "bogus"}})
+    assert resp.status_code == 400
+
+
+def test_event_rule_filters_by_event_type(app, user, enabled):
+    """A rule with event=file.uploaded must not fire on file.synced and
+    vice versa (missing/any matches both)."""
+    _clear_scheduler_queue()
+    up_id = _event_workflow(app, user, {"event": "file.uploaded"})
+    sync_id = _event_workflow(app, user, {"event": "file.synced"})
+    fid = _make_file(app, user, "a.csv", "a\n1\n")  # emits file.uploaded
+    assert scheduler.tick(app) == 1
+    with app.app_context():
+        assert (models.AutomationRun.query
+                .filter_by(workflow_id=up_id).count()) == 1
+        assert (models.AutomationRun.query
+                .filter_by(workflow_id=sync_id).count()) == 0
+    _clear_scheduler_queue()
+    with app.app_context():
+        drive_id = db.session.get(StoredFile, fid).drive_id
+    from app.services import events
+    events.emit("file.synced", {"drive_id": drive_id, "user_id": user,
+                                "added": [fid]})
+    assert scheduler.tick(app) == 1
+    with app.app_context():
+        assert (models.AutomationRun.query
+                .filter_by(workflow_id=up_id).count()) == 1
+        assert (models.AutomationRun.query
+                .filter_by(workflow_id=sync_id).count()) == 1
+
 # --- Neon V2 Block 1, Task 1.3 (P0-SEC-3): notebook nodes honor AI guards ---
 
 def test_notebook_nodes_respect_ai_lock_and_hidden(app, user,

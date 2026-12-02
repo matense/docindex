@@ -360,6 +360,63 @@ def graph_json(workflow_id):
                                 if workflow.updated_at else None)})
 
 
+TRIGGER_EVENTS = ("any", "file.uploaded", "file.synced")
+
+
+def _clean_trigger_event(raw, user_id):
+    """Normalize the editor's event-trigger rule (None clears the rule).
+
+    Accepts a dict or JSON string; keeps only known keys, drops empties,
+    validates the event type and drive ownership. Returns the JSON text to
+    store, or None when the rule is absent/empty. Raises ValueError with a
+    user-facing message on bad input (the save route turns it into a 400).
+    """
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        raw = raw.strip()
+        if not raw:
+            return None
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            raise ValueError("The event trigger is not valid JSON.") from None
+    if not isinstance(raw, dict):
+        raise ValueError("The event trigger must be an object.")
+    event = str(raw.get("event") or "any").strip() or "any"
+    if event not in TRIGGER_EVENTS:
+        raise ValueError(
+            "Unknown event type — pick Any, File uploaded or Drive synced.")
+    drive_id = raw.get("drive_id")
+    if drive_id in (None, ""):
+        drive_id = None
+    else:
+        try:
+            drive_id = int(drive_id)
+        except (TypeError, ValueError):
+            raise ValueError("The event drive is not valid.") from None
+        exists = (Drive.query
+                  .filter_by(id=drive_id, user_id=user_id).first())
+        if exists is None:
+            raise ValueError("The event drive does not exist "
+                             "or is not yours.")
+    folder = str(raw.get("folder") or "").strip()[:255]
+    pattern = str(raw.get("pattern") or "").strip()[:255]
+    rule = {"event": event}
+    if drive_id is not None:
+        rule["drive_id"] = drive_id
+    if folder:
+        rule["folder"] = folder
+    if pattern:
+        rule["pattern"] = pattern
+    if len(rule) == 1 and event == "any":
+        # "Any event, no filters" with nothing else set carries no
+        # information — treat as no rule rather than a match-everything
+        # footgun.
+        return None
+    return json.dumps(rule)
+
+
 @bp.post("/<int:workflow_id>/save")
 def save(workflow_id):
     workflow = _owned_workflow(workflow_id)
@@ -395,6 +452,14 @@ def save(workflow_id):
         return jsonify({"error": "The schedule interval must be a positive "
                                  "number of minutes."}), 400
     workflow.interval_minutes = interval
+    # Event trigger rule: only touched when the key is sent — meta-only
+    # saves must not wipe a rule configured in the toolbar popover.
+    if "trigger_event" in data:
+        try:
+            workflow.trigger_event = _clean_trigger_event(
+                data.get("trigger_event"), current_user.id)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
     # Schedule profile: frozen run-form answers the schedule replays.
     # Validated only when scheduling itself is touched, so unrelated
     # saves on legacy scheduled workflows keep working.
