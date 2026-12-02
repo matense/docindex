@@ -303,6 +303,7 @@
         };
         if (!Array.isArray(S.doc.cards)) S.doc.cards = [];
         if (!Array.isArray(S.doc.attachments)) S.doc.attachments = [];
+        if (!S.doc.variables || typeof S.doc.variables !== "object") S.doc.variables = {};
 
         buildSkeleton(S);
         renderAll(S);
@@ -494,6 +495,7 @@
     function renderAll(S) {
         closeRefPick(S);
         renderAttach(S);
+        renderVars(S);
         renderGrid(S);
     }
 
@@ -869,6 +871,13 @@
             '<i class="fas fa-link"></i> Attach existing file</button>' +
             '<input type="file" data-zone="file-input" class="hidden" multiple>' +
             "</div></div>" +
+            '<div class="dash-vars glass-panel rounded-2xl px-5 py-4 flex flex-col gap-2">' +
+            '<div><span class="dash-label">Dashboard variables</span>' +
+            '<span class="dash-hint"> — {{ name }} placeholders cards can reference; View mode shows them as a filter bar</span></div>' +
+            '<div class="dash-vars-list" data-zone="vars"></div>' +
+            '<div><button type="button" class="btn btn-ghost btn-sm gap-1" data-act="addvar">' +
+            '<i class="fas fa-plus"></i> + Variable</button></div>' +
+            "</div>" +
             '<div class="dash-grid" data-zone="grid"></div>' +
             '<dialog class="modal" data-dlg="add"><div class="modal-box glass-panel">' +
             '<h3 class="font-bold text-lg mb-1">Add card</h3>' +
@@ -921,6 +930,7 @@
         var dg = function (sel) { return holder.querySelector('[data-dlg="' + sel + '"]'); };
         S.els = {
             holder: holder, grid: q("grid"), attachList: q("attach-list"),
+            varsList: q("vars"),
             fileInput: q("file-input"), toast: q("toast"), refpick: q("refpick"),
             typeGrid: q("type-grid"), linkQ: q("link-q"), linkResults: q("link-results"),
             linkTree: q("link-tree"),
@@ -953,6 +963,9 @@
         });
         holder.querySelector('[data-act="upload"]').addEventListener("click", function () {
             S.els.fileInput.click();
+        });
+        holder.querySelector('[data-act="addvar"]').addEventListener("click", function () {
+            addVar(S);
         });
         holder.querySelector('[data-act="link"]').addEventListener("click", function () {
             openLinkPicker(S);
@@ -1111,6 +1124,103 @@
             h += '<span class="dash-ref dash-ref-missing">⚙ pick a workflow…</span>';
         }
         return h;
+    }
+
+    // 5.3: visual variables editor (Builder side of the C4 variables
+    // filter bar). Rows edit S.doc.variables as name + default pairs —
+    // no raw JSON. The grid is DOM-order flow (no x/y model), so cards
+    // structurally cannot overlap: resize snaps through snapW/clampN and
+    // drop only reorders, hence no push-apart pass is needed here.
+    var VAR_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+    function varsOf(S) {
+        if (!S.doc.variables || typeof S.doc.variables !== "object" ||
+            Array.isArray(S.doc.variables)) S.doc.variables = {};
+        return S.doc.variables;
+    }
+
+    function renderVars(S) {
+        var list = S.els.varsList;
+        if (!list) return;
+        var vars = varsOf(S);
+        var names = Object.keys(vars);
+        if (!names.length) {
+            list.innerHTML = '<div class="dash-empty">No variables — add one, then reference it as {{ name }} in a prompt or script.</div>';
+            return;
+        }
+        list.innerHTML = names.map(function (n) {
+            var v = vars[n];
+            var s = (v === null || v === undefined) ? "" : String(v);
+            var users = (S.doc.cards || []).filter(function (c) {
+                return cardUsesVariable(c, n);
+            }).length;
+            return '<div class="dash-var-row">' +
+                "<code>{{" + esc(n) + "}}</code>" +
+                '<input type="text" class="input input-bordered input-xs dash-var-key" data-varkey="' + esc(n) + '"' +
+                ' value="' + esc(n) + '" maxlength="64" spellcheck="false" aria-label="Variable name">' +
+                '<input type="text" class="input input-bordered input-xs dash-var-val" data-varval="' + esc(n) + '"' +
+                ' value="' + esc(s) + '" aria-label="Default value for ' + esc(n) + '">' +
+                '<span class="dash-hint">' + (users ? "used by " + users + " card" + (users === 1 ? "" : "s") : "unused") + "</span>" +
+                '<button type="button" class="btn btn-ghost btn-xs text-error gap-1 dash-var-del" data-vardel="' + esc(n) + '"' +
+                ' title="Delete variable {{' + esc(n) + '}}"><i class="fas fa-xmark"></i> delete</button></div>';
+        }).join("");
+        list.querySelectorAll("[data-varval]").forEach(function (input) {
+            input.addEventListener("change", function () {
+                var vars = varsOf(S);
+                var key = input.getAttribute("data-varval");
+                if (!(key in vars)) { renderVars(S); return; }
+                vars[key] = input.value;
+                scheduleSave(S);
+                renderVars(S);
+            });
+        });
+        list.querySelectorAll("[data-varkey]").forEach(function (input) {
+            input.addEventListener("change", function () {
+                var vars = varsOf(S);
+                var oldKey = input.getAttribute("data-varkey");
+                var next = (input.value || "").trim();
+                if (next === oldKey) return;
+                if (!VAR_NAME_RE.test(next)) {
+                    toast(S, "Variable names use letters, digits and _ (must not start with a digit).", true);
+                    input.value = oldKey;
+                    return;
+                }
+                if (next in vars) {
+                    toast(S, 'Variable "{{' + next + '}}" already exists.', true);
+                    input.value = oldKey;
+                    return;
+                }
+                if (!(oldKey in vars)) { renderVars(S); return; }
+                vars[next] = vars[oldKey];
+                delete vars[oldKey];
+                scheduleSave(S);
+                renderVars(S);
+            });
+        });
+        list.querySelectorAll("[data-vardel]").forEach(function (btn) {
+            btn.addEventListener("click", function () {
+                var vars = varsOf(S);
+                delete vars[btn.getAttribute("data-vardel")];
+                scheduleSave(S);
+                renderVars(S);
+                toast(S, "variable deleted");
+            });
+        });
+    }
+
+    function addVar(S) {
+        var vars = varsOf(S);
+        var i = 1;
+        while (("var" + i) in vars) i++;
+        vars["var" + i] = "";
+        scheduleSave(S);
+        renderVars(S);
+        var input = S.els.varsList &&
+            S.els.varsList.querySelector('[data-varkey="var' + i + '"]');
+        if (input) {
+            input.focus();
+            input.select();
+        }
     }
 
     function renderGrid(S) {

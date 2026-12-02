@@ -522,8 +522,8 @@ def test_editor_shell_boots_spa_safe(app, auth_client, user, enabled):
     assert "DashboardEditor" in body
     for key in ("dashboardId", "saveUrl", "docUrl", "runUrl", "statusUrl"):
         assert key in body
-    assert "?v=15" in body
-    assert "?v=38" in body
+    assert "?v=16" in body
+    assert "?v=39" in body
 
 
 def test_view_mode_title_is_readonly(app, auth_client, user, enabled):
@@ -4838,7 +4838,7 @@ def test_dashboards_organize_roundtrip_and_revert(app, auth_client, user,
     assert "nothing moves until you confirm" in html.lower()
     assert "DocIndex Dashboards" in html
     assert "Revert last organize" not in html
-    assert "?v=38" in html  # list page loads the same builder bundle
+    assert "?v=39" in html  # list page loads the same builder bundle
 
     resp = auth_client.post("/m/dashboards/organize/apply",
                             follow_redirects=True)
@@ -5083,3 +5083,38 @@ def test_dashboard_list_delete_and_rename(auth_client, app, user, enabled):
         assert db.session.get(StoredFile, fid).deleted_at is not None
     html = auth_client.get("/m/dashboards/").data.decode()
     assert "New name" not in html
+
+
+# --- Neon V2 Block 5, Task 5.3: builder variables editor ---
+
+def test_builder_variables_editor_present():
+    """5.3: the Builder ships a visual variables editor (no raw JSON)."""
+    import os
+    js = open(os.path.join("modules", "dashboards", "static",
+                           "dashboard.js"), encoding="utf-8").read()
+    assert 'data-zone="vars"' in js  # editor panel hook in Builder skeleton
+    assert "+ Variable" in js  # add affordance
+    assert "dash-var-del" in js  # per-variable delete affordance
+
+
+def test_builder_save_variables_round_trip(auth_client, app, user, enabled):
+    """5.3: the editor's payload shape (doc.variables add/edit/delete)
+    survives a builder save and reload."""
+    drive_id = _drive(app, user)
+    fid = _create(app, user, drive_id)
+    snap = auth_client.get(f"/m/dashboards/{fid}/doc").get_json()
+    doc = snap["doc"]
+    doc["variables"] = {"region": "north", "limit": 5}
+    r = auth_client.post(f"/m/dashboards/{fid}/save", json={"doc": doc})
+    assert r.get_json()["ok"] is True
+    with app.app_context():
+        assert dash_doc.load(db.session.get(StoredFile, fid))[
+            "variables"] == {"region": "north", "limit": 5}
+    snap = auth_client.get(f"/m/dashboards/{fid}/doc").get_json()
+    snap["doc"]["variables"].pop("limit")
+    snap["doc"]["variables"]["region"] = "south"
+    r = auth_client.post(f"/m/dashboards/{fid}/save", json={"doc": snap["doc"]})
+    assert r.get_json()["ok"] is True
+    with app.app_context():
+        assert dash_doc.load(db.session.get(StoredFile, fid))[
+            "variables"] == {"region": "south"}

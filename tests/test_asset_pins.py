@@ -260,9 +260,9 @@ def test_whiteboards_board_pin(auth_client, app, user, all_modules):
 def test_dashboards_edit_pin(auth_client, app, user, all_modules):
     fid = _dashboard(app, user, _drive(app, user))
     html = auth_client.get(f"/m/dashboards/{fid}").data.decode()
-    assert "dashboard.css?v=15" in html
-    # ?v=38 pins the X2 endRunAll-guard JS — must move with the asset.
-    assert "dashboard.js?v=38" in html
+    assert "dashboard.css?v=16" in html
+    # ?v=39 pins the 5.3 builder variables-editor JS — must move with asset.
+    assert "dashboard.js?v=39" in html
 
 
 def test_tables_view_pin(auth_client, app, user, all_modules):
