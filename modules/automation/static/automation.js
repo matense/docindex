@@ -482,6 +482,59 @@
         scheduleRefRender();
     }
 
+    // 6.2: 30-step canvas undo/redo over serialized graph states.
+    // Commits happen after each settled mutation (add/delete/move/wire,
+    // inspector session); undo/redo restore via loadGraph + autosave.
+    const UNDO_DEPTH = 30;
+    let undoStack = [];
+    let redoStack = [];
+    let suppressUndoCommit = false;  // true while loadGraph rebuilds
+    let moveCommitTimer = null;
+    function snapshotGraph() {
+        try { return JSON.stringify(exportGraph()); }
+        catch { return null; }
+    }
+    function commitUndo() {
+        if (suppressUndoCommit) return;
+        const s = snapshotGraph();
+        if (!s) return;
+        if (undoStack[undoStack.length - 1] === s) return;
+        undoStack.push(s);
+        if (undoStack.length > UNDO_DEPTH) undoStack.shift();
+        redoStack = [];
+    }
+    function restoreSnapshot(s) {
+        let graph;
+        try { graph = JSON.parse(s); } catch { return false; }
+        suppressUndoCommit = true;
+        try {
+            closeInspectorDrawer();
+            loadGraph(graph);
+        } finally { suppressUndoCommit = false; }
+        markDirty();
+        return true;
+    }
+    function undo() {
+        const cur = snapshotGraph();
+        if (!cur) return false;
+        while (undoStack.length && undoStack[undoStack.length - 1] === cur) undoStack.pop();
+        const prev = undoStack.pop();
+        if (prev == null) { window.uiToast('Nothing to undo.', 'info'); return false; }
+        redoStack.push(cur);
+        if (redoStack.length > UNDO_DEPTH) redoStack.shift();
+        return restoreSnapshot(prev);
+    }
+    function redo() {
+        const cur = snapshotGraph();
+        if (!cur) return false;
+        while (redoStack.length && redoStack[redoStack.length - 1] === cur) redoStack.pop();
+        const next = redoStack.pop();
+        if (next == null) { window.uiToast('Nothing to redo.', 'info'); return false; }
+        undoStack.push(cur);
+        if (undoStack.length > UNDO_DEPTH) undoStack.shift();
+        return restoreSnapshot(next);
+    }
+
     let _redrawTimers = [];
 
     function redrawAllConnections() {
@@ -2096,6 +2149,24 @@
     }
 
     let configChangeHook = null;  // active while the config modal is open
+    // 6.2: true Cancel revert — config snapshot taken when the inspector
+    // opens; Cancel restores it, Done/close commit the session to undo.
+    let inspectorState = null;  // {dfId, initialConfig}
+    function closeInspectorDrawer() {
+        const drawer = document.getElementById('wf-inspector');
+        if (drawer) drawer.classList.add('hidden');
+        configChangeHook = null;
+        window.currentWorkflowNode = null;
+        inspectorState = null;
+    }
+    function commitInspectorSession(dfId) {
+        if (!inspectorState || inspectorState.dfId !== dfId) return;
+        const data = nodeData(dfId);
+        const cur = data ? JSON.stringify(data.config || {}) : null;
+        const before = JSON.stringify(inspectorState.initialConfig || {});
+        inspectorState = null;
+        if (cur !== null && cur !== before) commitUndo();
+    }
     let cellWidgetReloaders = [];  // notebook_cell selects to refresh
     let folderWidgetReloaders = [];  // folder selects to refresh on drive change
 
@@ -2137,6 +2208,13 @@
     function openConfig(dfId) {
         const data = nodeData(dfId);
         if (!data) return;
+        // Switching nodes mid-session keeps the previous node's edits and
+        // makes them a single undo step.
+        if (inspectorState) commitInspectorSession(inspectorState.dfId);
+        inspectorState = {
+            dfId,
+            initialConfig: JSON.parse(JSON.stringify(data.config || {})),
+        };
         const type = data.type;
         const spec = specByType[type] || { fields: [] };
 
@@ -2276,9 +2354,7 @@
         // canvas stays readable beside the drawer while editing.
         const drawer = document.getElementById('wf-inspector');
         const closeInspector = () => {
-            drawer.classList.add('hidden');
-            configChangeHook = null;
-            window.currentWorkflowNode = null;
+            closeInspectorDrawer();
         };
 
         // Done validates this node's required fields first: empty required
@@ -2305,13 +2381,33 @@
                         `Fill in: ${missing.map(f => f.label).join(', ')}`, 'error');
                     return;
                 }
+                commitInspectorSession(dfId);
                 closeInspector();
             };
         }
         const closeBtn = document.getElementById('wf-config-close');
-        if (closeBtn) closeBtn.onclick = () => closeInspector();
+        if (closeBtn) closeBtn.onclick = () => {
+            commitInspectorSession(dfId);
+            closeInspector();
+        };
         const cancelBtn = document.getElementById('wf-config-cancel');
-        if (cancelBtn) cancelBtn.onclick = () => closeInspector();
+        if (cancelBtn) cancelBtn.onclick = () => {
+            // True revert: restore the config snapshot taken on open,
+            // refresh the card summary, and autosave the restoration.
+            if (inspectorState && inspectorState.dfId === dfId) {
+                const live = nodeData(dfId);
+                if (live) {
+                    live.config = JSON.parse(
+                        JSON.stringify(inspectorState.initialConfig));
+                    refreshCard(dfId);
+                    scheduleRefRender();
+                    markDirty();
+                    window.uiToast('Inspector edits reverted.', 'info');
+                }
+                inspectorState = null;
+            }
+            closeInspector();
+        };
 
         drawer.classList.remove('hidden');
         applyShapeHints(dfId, type);
@@ -2323,6 +2419,7 @@
     function addNodeOfType(type, x, y) {
         const spec = specByType[type];
         if (!spec) return;
+        commitUndo();
         const dfId = editor.addNode(
             type, (spec.inputs || []).length, (spec.outputs || []).length,
             x, y, typeClass(type), { type, config: {} },
@@ -2386,6 +2483,15 @@
                 e.preventDefault();
                 const sel = selectedDfId();
                 if (sel != null) duplicateNode(sel);
+            } else if (k === 'z' || k === 'y') {
+                // 6.2: canvas undo/redo — never while typing in a field,
+                // where Ctrl+Z/Ctrl+Y belong to the native text undo.
+                const t = e.target;
+                if (t && t.closest && t.closest(
+                    'input, textarea, select, [contenteditable="true"]')) return;
+                e.preventDefault();
+                if (k === 'z' && !e.shiftKey) undo();
+                else redo();
             }
             return;
         }
@@ -2416,6 +2522,7 @@
         const spec = specByType[type];
         if (!spec) return;
         const copy = editor.getNodeFromId(dfId);  // read-only copy: position only
+        commitUndo();
         const newId = editor.addNode(
             type, (spec.inputs || []).length, (spec.outputs || []).length,
             (copy.pos_x || 60) + 40, (copy.pos_y || 60) + 40,
@@ -2429,6 +2536,7 @@
     function deleteNode(dfId) {
         delete nodeOutputs[dfId];
         delete exportIds[dfId];
+        commitUndo();
         editor.removeNodeId('node-' + dfId);
         scheduleRefRender();
     }
@@ -2861,6 +2969,7 @@
         }
         setSaved('Saved ✓ ' + new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}));
         lastSaveAt = Date.now();
+        setDirty(false);
         return true;
     }
 
@@ -2926,11 +3035,31 @@
         const elm = document.getElementById('wf-saved');
         if (elm) elm.textContent = text;
     }
+    // 6.2: dirty guard — #wf-saved turns amber with "Unsaved changes •"
+    // and a beforeunload listener blocks accidental reload/tab-close
+    // until the autosave lands. Removed on save and on unmount.
+    let isDirty = false;
+    function onBeforeUnload(e) {
+        if (!isDirty) return;
+        e.preventDefault();
+        e.returnValue = '';
+    }
+    function setDirty(on) {
+        isDirty = on;
+        const elm = document.getElementById('wf-saved');
+        if (elm) {
+            elm.classList.toggle('text-warning', on);
+            elm.classList.toggle('opacity-50', !on);
+        }
+        if (on) window.addEventListener('beforeunload', onBeforeUnload);
+        else window.removeEventListener('beforeunload', onBeforeUnload);
+    }
     let lastSaveAt = 0;
     let lastApplyAt = 0;
     let graphVersion = null;
     function markDirty() {
-        setSaved('● Por guardar');
+        setSaved('Unsaved changes •');
+        setDirty(true);
         if (_dirtyTimer) clearTimeout(_dirtyTimer);
         _dirtyTimer = setTimeout(async () => {
             await saveGraph(true);
@@ -2960,10 +3089,29 @@
         editor.start();
 
         // Autosave triggers: structural changes + header fields.
+        // 6.2: each settled structural change also commits an undo step.
+        // loadGraph/restore rebuilds set suppressUndoCommit so the initial
+        // load (and AI-adopted graphs replaying through it) never seed
+        // noise — the mount seeds the stack explicitly below.
         ['nodeCreated', 'nodeRemoved', 'connectionCreated',
          'connectionRemoved'].forEach(ev => {
-            try { editor.on(ev, () => markDirty()); } catch {}
+            try { editor.on(ev, () => {
+                if (suppressUndoCommit) return;
+                commitUndo();
+                markDirty();
+            }); } catch {}
         });
+        // 6.2: one undo step per drag gesture — nodeMoved may fire
+        // repeatedly mid-drag, so the commit is debounced to the drop.
+        try { editor.on('nodeMoved', () => {
+            if (suppressUndoCommit) return;
+            if (moveCommitTimer) clearTimeout(moveCommitTimer);
+            moveCommitTimer = setTimeout(() => {
+                moveCommitTimer = null;
+                commitUndo();
+                markDirty();
+            }, 500);
+        }); } catch {}
         // Drawflow fires nodeRemoved for EVERY removal path (context-menu
         // delete, the × badge, keyboard): drop the orphaned id maps here
         // so View-output and ref chips never address a ghost node.
@@ -2995,7 +3143,13 @@
         try {
             graph = JSON.parse(window.automationEditorData.graphRaw || '{}');
         } catch { /* empty canvas */ }
-        loadGraph(graph.nodes ? graph : { nodes: [], edges: [] });
+        suppressUndoCommit = true;
+        try {
+            loadGraph(graph.nodes ? graph : { nodes: [], edges: [] });
+        } finally { suppressUndoCommit = false; }
+        // 6.2: seed the undo stack with the pristine graph.
+        undoStack = [snapshotGraph()].filter(Boolean);
+        redoStack = [];
         scheduleRedraws();
 
         // Layout can still shift after load (async styles, window resize,
@@ -3467,6 +3621,8 @@
             _redrawTimers.forEach(clearTimeout);
             _redrawTimers = [];
             clearTimeout(_dirtyTimer);
+            if (moveCommitTimer) { clearTimeout(moveCommitTimer); moveCommitTimer = null; }
+            setDirty(false);
             if (liveRunTimer) { clearInterval(liveRunTimer); liveRunTimer = null; }
             if (versionPollTimer) { clearInterval(versionPollTimer); versionPollTimer = null; }
             if (resizeRO) { try { resizeRO.disconnect(); } catch {} resizeRO = null; }

@@ -418,8 +418,6 @@ def _exec_input_drive(ctx, config, inputs):
             "answers; a run cannot proceed without a drive.)")
     ctx["log"](f"using drive '{drive.name}'")
     return p_drive(drive.id, drive.name)
-    ctx["log"](f"using drive '{drive.name}'")
-    return p_drive(drive.id, drive.name)
 
 
 def _exec_input_param(ctx, config, inputs):
@@ -456,9 +454,6 @@ def _exec_input_param(ctx, config, inputs):
         return p_text(str(value).strip())
     if kind in ("number", "boolean", "date"):
         return p_text(_normalize_param_value(kind, value))
-    return p_text(str(value))
-    if kind == "file":
-        return load_file_payload(ctx["user"], value, log=ctx["log"])
     return p_text(str(value))
 
 

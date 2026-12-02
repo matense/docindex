@@ -994,8 +994,8 @@ def runs_active():
     the app — including schedule/AI-triggered runs the user never opened.
     Final states stay listed briefly so a just-finished run still toasts.
     """
-    from datetime import datetime, timedelta
-    cutoff = datetime.utcnow() - timedelta(minutes=10)
+    from datetime import UTC, datetime, timedelta
+    cutoff = datetime.now(UTC) - timedelta(minutes=10)
     active = (AutomationRun.query
               .filter_by(user_id=current_user.id)
               .filter(AutomationRun.status.in_(("queued", "running")))

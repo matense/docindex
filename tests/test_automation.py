@@ -4454,6 +4454,19 @@ def test_event_rule_filters_by_event_type(app, user, enabled):
         assert (models.AutomationRun.query
                 .filter_by(workflow_id=sync_id).count()) == 1
 
+
+# --- Neon V2 Block 6, Task 6.2: inspector revert, undo/redo, dirty guard ---
+
+def test_automation_editor_undo_redo_and_dirty_guard():
+    """6.2: the editor ships a 30-step undo/redo stack, a beforeunload
+    dirty guard, and a true Cancel revert (config snapshot)."""
+    import os
+    src = open(os.path.join("modules", "automation", "static",
+                            "automation.js"), encoding="utf-8").read()
+    for hook in ("undoStack", "redoStack", "beforeunload",
+                 "initialConfig", "Unsaved changes"):
+        assert hook in src, hook
+
 # --- Neon V2 Block 1, Task 1.3 (P0-SEC-3): notebook nodes honor AI guards ---
 
 def test_notebook_nodes_respect_ai_lock_and_hidden(app, user,

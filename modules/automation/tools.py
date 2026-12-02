@@ -70,17 +70,6 @@ def _tool_list(user, args, drive):
             } for w in workflows[:100]],
             "folders": [{"id": i, "name": n}
                         for i, n in sorted(folders.items())]}
-    return {"total": len(workflows),
-            "workflows": [{
-                "id": w.id, "name": w.name,
-                "description": w.description[:200],
-                "enabled": bool(w.enabled),
-                "interval_minutes": w.interval_minutes,
-                "ai_lock": bool(w.ai_lock),
-                "last_run_at": (w.last_run_at.isoformat()
-                                if w.last_run_at else None),
-                "last_run_status": (w.runs[0].status if w.runs else None),
-            } for w in workflows[:100]]}
 
 
 def _tool_run(user, args, drive):

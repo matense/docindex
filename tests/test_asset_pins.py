@@ -233,7 +233,7 @@ def test_automation_editor_pins(auth_client, app, user, all_modules):
     _drive(app, user)  # exercises the drives serialization on the page
     wf_id = _workflow(app, user)
     html = auth_client.get(f"/m/automation/{wf_id}").data.decode()
-    assert "automation.js?v=4" in html
+    assert "automation.js?v=5" in html
     assert "run_form.js?v=2" in html
     assert "automation.css?v=8" in html
 
