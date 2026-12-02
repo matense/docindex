@@ -1,0 +1,224 @@
+{% extends "base.html" %}
+{% block title %}Tables - DocIndex{% endblock %}
+{% block content %}
+<div class="max-w-5xl mx-auto w-full flex flex-col gap-4">
+
+    <!-- Header -->
+    <div class="glass-panel rounded-2xl px-6 py-5 flex items-center gap-4 flex-wrap">
+        <span class="w-11 h-11 rounded-xl bg-primary/15 text-primary flex items-center justify-center text-lg">
+            <i class="fas fa-table"></i>
+        </span>
+        <div class="flex-1 min-w-0">
+            <h1 class="text-xl font-bold">Tables</h1>
+            <p class="text-xs opacity-50">
+                Spreadsheet datasets (.ptable, .csv, .tsv, .xlsx) saved on your
+                drives — filterable with SQL, editable cell by cell, pinnable to dashboards.
+            </p>
+        </div>
+        <button class="btn btn-primary btn-sm gap-1" onclick="document.getElementById('tables-new-modal').showModal()">
+            <i class="fas fa-plus"></i> New Table
+        </button>
+        <button type="button" class="btn btn-ghost btn-sm gap-1" id="tables-organize-btn" title="Preview a plan that moves every table into its drive's 'DocIndex Tables' folder — nothing moves until you confirm">
+            <i class="fas fa-sitemap text-secondary"></i> Organize
+        </button>
+        {% if revertable %}
+        <form method="POST" action="{{ url_for('tables.organize_revert') }}"
+              data-confirm="Move the organized tables back to where they were?">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button type="submit" class="btn btn-ghost btn-sm gap-1" title="Undo the last organize run">
+                <i class="fas fa-rotate-left text-warning"></i> Revert last organize
+            </button>
+        </form>
+        {% endif %}
+    </div>
+
+    {% if groups %}
+    {% for d in groups %}
+    <details class="glass-panel rounded-2xl overflow-hidden group/drive tables-drive-section"
+             data-drive-id="{{ d.drive_id or '' }}" open>
+        <summary class="px-5 py-3 flex items-center gap-2 cursor-pointer list-none hover:bg-base-content/[0.03] transition-colors">
+            <i class="fas fa-chevron-down text-[10px] opacity-40 transition-transform group-open/drive:rotate-180"></i>
+            <i class="fas fa-hard-drive text-secondary"></i>
+            <span class="font-bold text-sm">{{ d.drive }}</span>
+            <span class="badge badge-ghost badge-sm ml-auto">{{ d.total }} table{{ 's' if d.total != 1 }}</span>
+        </summary>
+        <div class="px-5 pb-4 flex flex-col gap-3">
+    {% for g in d.folders %}
+    <div class="flex items-center gap-2 px-1 pt-1 text-xs opacity-60">
+        <span class="opacity-50 pl-1">/</span>
+        {% if g.folder == 'DocIndex Tables' %}
+        <span class="badge badge-primary badge-sm gap-1"><i class="fas fa-table"></i>{{ g.folder }}</span>
+        {% else %}
+        <span>{{ g.folder }}</span>
+        {% endif %}
+        <span class="badge badge-ghost badge-sm ml-auto">{{ g['items']|length }}</span>
+    </div>
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+        {% for t in g['items'] %}
+        <div class="glass-panel rounded-2xl px-5 py-4 flex flex-col gap-2">
+            <div class="flex items-center gap-2">
+                <i class="fas fa-table text-primary"></i>
+                <a href="{{ url_for('tables.view', file_id=t.id) }}"
+                   class="font-semibold truncate hover:text-primary transition-colors">
+                    {{ t.name[:-7] if t.name.endswith('.ptable') else t.name }}
+                </a>
+                <span class="text-xs opacity-40 ml-auto whitespace-nowrap">
+                    {{ t.updated_at.strftime('%Y-%m-%d %H:%M') if t.updated_at }}
+                </span>
+            </div>
+            <div class="text-xs opacity-50 flex items-center gap-3 flex-wrap">
+                <span class="badge badge-ghost badge-xs">{{ t.extension }}</span>
+                <span><i class="fas fa-hard-drive mr-1"></i>{{ t.drive.name if t.drive else '—' }}</span>
+                {% if t.folder %}<span><i class="fas fa-folder mr-1"></i>{{ t.folder.name }}</span>{% endif %}
+                <span>{{ (t.size / 1024) | round(1) }} KB</span>
+            </div>
+            <div class="flex gap-2 mt-1">
+                <a href="{{ url_for('tables.view', file_id=t.id) }}"
+                   class="btn btn-ghost btn-xs gap-1"><i class="fas fa-table"></i> Open</a>
+            </div>
+        </div>
+        {% endfor %}
+    </div>
+    {% endfor %}
+        </div>
+    </details>
+    {% endfor %}
+    {% else %}
+    <div class="glass-panel rounded-2xl px-6 py-12 text-center">
+        <i class="fas fa-table text-4xl opacity-20"></i>
+        <p class="text-sm opacity-50 mt-3">No tables yet. Create a blank dataset — or ask the AI
+        assistant to build one for you.</p>
+    </div>
+    {% endif %}
+</div>
+
+<!-- New table modal -->
+<dialog id="tables-new-modal" class="modal">
+    <div class="modal-box glass-panel">
+        <h3 class="font-bold text-lg mb-1"><i class="fas fa-plus text-primary"></i> New Table</h3>
+        <p class="text-xs opacity-50 mb-4">Creates a <strong>.ptable</strong> dataset — pick columns
+        below, or import a CSV/TSV/XLSX file instead (the file wins when chosen).
+        The table lands in the drive's "DocIndex Tables" folder.</p>
+        <form method="POST" action="{{ url_for('tables.create') }}" enctype="multipart/form-data"
+              class="flex flex-col gap-3">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="text" name="name" placeholder="Table name" required
+                   class="input input-bordered input-sm w-full">
+            <select name="location" class="select select-bordered select-sm w-full">
+                {% for value, label in locations %}
+                <option value="{{ value }}">{{ label }}</option>
+                {% endfor %}
+            </select>
+            {% if not locations %}
+            <p class="text-xs text-warning">You need a writable drive first — create one on the
+            drive page.</p>
+            {% endif %}
+            <input type="text" name="columns" placeholder="Columns: a:number, b:text, c:date"
+                   class="input input-bordered input-sm w-full font-mono">
+            <label class="text-xs opacity-60">Or import a file
+                <input type="file" name="file" accept=".csv,.tsv,.xlsx"
+                       class="file-input file-input-bordered file-input-sm w-full mt-1">
+            </label>
+            <div class="modal-action">
+                <button type="button" class="btn btn-ghost btn-sm"
+                        onclick="document.getElementById('tables-new-modal').close()">Cancel</button>
+                <button type="submit" class="btn btn-primary btn-sm" {{ 'disabled' if not locations }}>
+                    Create
+                </button>
+            </div>
+        </form>
+    </div>
+    <form method="dialog" class="modal-backdrop"><button>close</button></form>
+</dialog>
+
+<!-- Organize plan modal -->
+<dialog id="tables-organize-modal" class="modal">
+    <div class="modal-box glass-panel max-w-2xl">
+        <h3 class="font-bold text-lg mb-1"><i class="fas fa-sitemap text-secondary"></i> Organize tables</h3>
+        <p class="text-xs opacity-50 mb-4">
+            Every table moves into its drive's <strong>DocIndex Tables</strong> folder.
+            Nothing moves until you press Confirm — review the plan below.
+        </p>
+        <div id="tables-organize-plan" class="flex flex-col gap-1.5 max-h-96 overflow-auto text-sm">
+            <p class="text-xs opacity-50 py-4 text-center">
+                <i class="fas fa-circle-notch fa-spin"></i> Computing plan…
+            </p>
+        </div>
+        <form method="POST" action="{{ url_for('tables.organize_apply') }}" class="modal-action">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="next" value="{{ request.path }}">
+            <button type="button" class="btn btn-ghost btn-sm"
+                    onclick="document.getElementById('tables-organize-modal').close()">Cancel</button>
+            <button type="submit" class="btn btn-primary btn-sm gap-1" id="tables-organize-confirm" disabled>
+                <i class="fas fa-check"></i> Confirm &amp; move
+            </button>
+        </form>
+    </div>
+    <form method="dialog" class="modal-backdrop"><button>close</button></form>
+</dialog>
+
+<script>
+(function () {
+    const esc = s => String(s ?? '').replace(/[&<>"']/g,
+        c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+
+    // Collapsible drive sections with memory (mirrors the notebooks hub).
+    const collapsedKey = 'tables-drive-collapsed';
+    function loadCollapsed() {
+        try { return JSON.parse(localStorage.getItem(collapsedKey) || '{}'); }
+        catch (e) { return {}; }
+    }
+    document.querySelectorAll('.tables-drive-section').forEach(sec => {
+        const id = sec.dataset.driveId || 'none';
+        if (loadCollapsed()[id]) sec.removeAttribute('open');
+        sec.addEventListener('toggle', () => {
+            const state = loadCollapsed();
+            state[id] = !sec.open;
+            try { localStorage.setItem(collapsedKey, JSON.stringify(state)); } catch (e) {}
+        });
+    });
+    const organizeBtn = document.getElementById('tables-organize-btn');
+    if (organizeBtn) {
+        organizeBtn.addEventListener('click', () => {
+            const box = document.getElementById('tables-organize-plan');
+            const confirmBtn = document.getElementById('tables-organize-confirm');
+            confirmBtn.disabled = true;
+            box.innerHTML = '<p class="text-xs opacity-50 py-4 text-center">'
+                + '<i class="fas fa-circle-notch fa-spin"></i> Computing plan…</p>';
+            document.getElementById('tables-organize-modal').showModal();
+            fetch('{{ url_for('tables.organize_plan') }}')
+                .then(r => r.json())
+                .then(data => {
+                    const moves = data.moves || [];
+                    if (!moves.length) {
+                        box.innerHTML = '<p class="text-xs opacity-60 py-4 text-center">'
+                            + 'Nothing to organize — every table is already in its '
+                            + "'DocIndex Tables' folder."
+                            + (data.skipped_synced ? ' (' + data.skipped_synced + ' on read-only drives stay put.)' : '')
+                            + '</p>';
+                        return;
+                    }
+                    box.innerHTML = moves.map(m => {
+                        const from = m.from_folder_name
+                            ? esc(m.from_drive_name) + ' / ' + esc(m.from_folder_name)
+                            : esc(m.from_drive_name) + ' /';
+                        return '<div class="flex items-center gap-2 rounded-lg border border-base-content/10 px-3 py-2">'
+                            + '<i class="fas fa-table text-primary flex-shrink-0"></i>'
+                            + '<span class="font-medium truncate">' + esc(m.name) + '</span>'
+                            + '<span class="text-[11px] opacity-50 truncate ml-auto">' + from
+                            + ' <i class="fas fa-arrow-right mx-1"></i> '
+                            + esc(m.to_drive_name) + ' / ' + esc(m.to_folder_name) + '</span>'
+                            + '</div>';
+                    }).join('')
+                    + (data.skipped_synced ? '<p class="text-[11px] opacity-50 text-center">'
+                        + data.skipped_synced + ' table(s) on read-only drives stay put.</p>' : '');
+                    confirmBtn.disabled = false;
+                })
+                .catch(() => {
+                    box.innerHTML = '<p class="text-xs text-error py-4 text-center">Could not compute the plan.</p>';
+                });
+        });
+    }
+})();
+</script>
+{% endblock %}

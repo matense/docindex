@@ -12,7 +12,11 @@ padded. Padding short rows (or trimming long ones) is a viewer concern
 (T2 import/viewer), so the stored document shape stays unambiguous.
 """
 
+import hashlib
 import json
+import os
+import uuid
+from datetime import UTC, timedelta
 
 from app.extensions import db
 from app.services import file_service
@@ -20,6 +24,9 @@ from app.services import file_service
 EXTENSION = "ptable"
 
 COLUMN_TYPES = ("number", "date", "category", "text")
+
+# Burst cell edits collapse into one history entry (notebooks parity).
+TABLE_SNAPSHOT_INTERVAL = timedelta(seconds=60)
 
 # Dedicated folder per drive holding that drive's tables ("separated by
 # context"). Created on demand.
@@ -113,6 +120,40 @@ def load(text):
         return validate(json.loads(text))
     except json.JSONDecodeError as exc:
         raise ValueError(f"Corrupt table file: {exc}") from exc
+
+
+def save_table_document(stored, document, source="table-edit", note=""):
+    """Persist a validated table document with throttled version snapshots.
+
+    Call with ``file_service.file_lock(stored.id)`` held (the lock is not
+    reentrant): the snapshot decision, the snapshot itself and the atomic
+    write all happen under that one hold, so overlapping cell saves cannot
+    interleave a stale read between them. Snapshots collapse to one per
+    TABLE_SNAPSHOT_INTERVAL; writes always go through immediately.
+    Returns True when a version was snapshotted.
+    """
+    from app.models import utcnow
+    latest = stored.versions[0] if stored.versions else None
+    snapshotted = False
+    last_at = latest.created_at if latest is not None else None
+    if last_at is not None and last_at.tzinfo is None:
+        # SQLite returns naive datetimes; utcnow() is timezone-aware.
+        last_at = last_at.replace(tzinfo=UTC)
+    if (last_at is None
+            or utcnow() - last_at > TABLE_SNAPSHOT_INTERVAL):
+        file_service.snapshot_version(stored, source, note=note)
+        snapshotted = True
+    data = serialize(validate(document))
+    path = file_service.file_path(stored)
+    tmp_path = f"{path}.tmp-{uuid.uuid4().hex}"
+    with open(tmp_path, "w", encoding="utf-8", newline="") as fh:
+        fh.write(data)
+    os.replace(tmp_path, path)
+    stored.size = len(data.encode("utf-8"))
+    stored.checksum = hashlib.sha256(data.encode("utf-8")).hexdigest()
+    db.session.commit()
+    file_service.refresh_shadow(stored)
+    return snapshotted
 
 
 # ---------------------------------------------------------------------------

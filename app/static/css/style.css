@@ -3186,6 +3186,28 @@ figure.nb-figure figcaption {
     display: inline-flex;
 }
 
+.tables-gutter {
+    width: 1%;
+    white-space: nowrap;
+    opacity: 0.5;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+}
+
+td.tables-gutter {
+    cursor: pointer;
+}
+
+td.tables-gutter:hover {
+    opacity: 1;
+    color: #f87171;
+}
+
+.tables-sort-ind {
+    font-size: 10px;
+    opacity: 0.7;
+}
+
 .ai-bridge-pop {
     position: fixed;
     z-index: 120;

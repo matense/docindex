@@ -7,7 +7,8 @@ bumped or added pin.
 
 Inventory (old -> new):
   base.html: ui.js 1->2, ai_common.js 3->4, ai_core.js 6->7->8 (Block 2.3
-    bridges), style.css 18->19->20 (Block 2.1 sidebar/bridge styles),
+    bridges), style.css 18->19->20 (Block 2.1 sidebar/bridge styles)
+    ->21 (Block 4.4 tables gutter/sort),
     ai_chat.js 21->22, ai_tasks_widget.js 2->3, sync_widget.js 6->7,
     automation_runs_widget.js 2->3, spa.js 1->2, main.js none->1 (added)
   search/ai.html: ai_page.js 20->21->22 (Block 2.1 parity)
@@ -18,7 +19,7 @@ Inventory (old -> new):
   automation/run.html + ai_core.js + drive.js: run_form.js 1->2 (hardcoded)
   whiteboards/board.html: wb-editor.js 1->2
   dashboards/edit.html + list.html: dashboard.css 14->15, dashboard.js 37->38 (X2 endRunAll guard; ?v=37 predated the branch)
-  tables/view.html: tables.js none->2 (added) ->3 (SPA mount, 4.1)
+  tables/view.html: tables.js none->2 (added) ->3 (SPA mount, 4.1) ->4 (4.4 ergonomics)
 """
 
 import importlib.util
@@ -178,7 +179,7 @@ def test_base_shell_core_pins(auth_client, app, user):
     assert "js/main.js?v=1" in html
     assert "js/ai_common.js?v=4" in html
     assert "js/ai_core.js?v=8" in html
-    assert "css/style.css?v=20" in html
+    assert "css/style.css?v=21" in html
     assert "js/sync_widget.js?v=7" in html
     assert "js/spa.js?v=2" in html
 
@@ -267,7 +268,7 @@ def test_dashboards_edit_pin(auth_client, app, user, all_modules):
 def test_tables_view_pin(auth_client, app, user, all_modules):
     fid = _table_file(app, user)
     html = auth_client.get(f"/m/tables/{fid}").data.decode()
-    assert "tables.js?v=3" in html
+    assert "tables.js?v=4" in html
 
 
 # ---------------------------------------------------------------------------

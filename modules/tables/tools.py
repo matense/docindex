@@ -1,8 +1,11 @@
 """AI tools contributed by the tables module (namespaced tables.*).
 
-Mutations go through the versioned T3 path (``file_service.update_file_content``
-with source ``"table-edit"``): the snapshot-then-write order matches the
-``POST /<id>/cell`` route, so every AI edit leaves a restorable version.
+Mutations go through the throttled ``doc.save_table_document`` path under
+``file_service.file_lock`` (non-reentrant): the read-modify-write is
+serialized and versions collapse to one per minute, matching the
+``POST /<id>/cell`` route, so every AI edit leaves a restorable version
+without version spam. A ``ui`` table_changed action asks the open viewer
+to reload.
 Reads reuse the T2/T3 route helpers (``routes._read_table`` for every format,
 ``routes._first_keyword`` + the SELECT/WITH gate for SQL) instead of forking
 them. There are no AI lock/hide flags on tables, so the guard is
@@ -200,29 +203,27 @@ def _tool_update_rows(user, args, drive):
     if not isinstance(raw_edits, list) or not raw_edits:
         return {"error": "Provide at least one edit as "
                          "{row, col, value}."}
-    document, doc_error = _load_ptable_document(stored)
-    if doc_error:
-        return {"error": doc_error}
-    for edit in raw_edits:
-        if not isinstance(edit, dict) or "value" not in edit:
-            return {"error": "Each edit needs {row, col, value}."}
-        position, cell_error = _resolve_cell(document, edit.get("row"),
-                                             edit.get("col"))
-        if cell_error:
-            return {"error": cell_error}
-        row_idx, col_idx = position
-        document["rows"][row_idx][col_idx] = edit["value"]
-    try:
-        text = tables_doc.serialize(tables_doc.validate(document))
-    except ValueError as exc:
-        return {"error": str(exc) or "Invalid table value."}
-    try:
-        file_service.update_file_content(stored, text, source="table-edit")
-    except ValueError as exc:
-        return {"error": str(exc) or "Could not save the cells."}
-    except Exception:  # noqa: BLE001 - IO/SQLAlchemy must not 500 raw
-        return {"error": "Could not save the cells."}
-    return {"ok": True, "file_id": stored.id, "updated": len(raw_edits)}
+    with file_service.file_lock(stored.id):
+        document, doc_error = _load_ptable_document(stored)
+        if doc_error:
+            return {"error": doc_error}
+        for edit in raw_edits:
+            if not isinstance(edit, dict) or "value" not in edit:
+                return {"error": "Each edit needs {row, col, value}."}
+            position, cell_error = _resolve_cell(document, edit.get("row"),
+                                                edit.get("col"))
+            if cell_error:
+                return {"error": cell_error}
+            row_idx, col_idx = position
+            document["rows"][row_idx][col_idx] = edit["value"]
+        try:
+            tables_doc.save_table_document(stored, document)
+        except ValueError as exc:
+            return {"error": str(exc) or "Invalid table value."}
+        except Exception:  # noqa: BLE001 - IO/SQLAlchemy must not 500 raw
+            return {"error": "Could not save the cells."}
+    return {"ok": True, "file_id": stored.id, "updated": len(raw_edits),
+            "ui": {"type": "table_changed", "file_id": stored.id}}
 
 
 def _tool_add_column(user, args, drive):
@@ -242,27 +243,26 @@ def _tool_add_column(user, args, drive):
         return {"error": f"Unknown column type {ctype!r} — use one of "
                          f"{', '.join(tables_doc.COLUMN_TYPES)}."}
     default = args.get("default", "")
-    document, doc_error = _load_ptable_document(stored)
-    if doc_error:
-        return {"error": doc_error}
-    if name in [col_spec["name"] for col_spec in document["columns"]]:
-        return {"error": f"Column {name!r} already exists."}
-    document["columns"].append({"name": name, "type": ctype})
-    for row in document["rows"]:
-        row.append(default)
-    try:
-        text = tables_doc.serialize(tables_doc.validate(document))
-    except ValueError as exc:
-        return {"error": str(exc) or "Invalid table value."}
-    try:
-        file_service.update_file_content(stored, text, source="table-edit")
-    except ValueError as exc:
-        return {"error": str(exc) or "Could not add the column."}
-    except Exception:  # noqa: BLE001 - IO/SQLAlchemy must not 500 raw
-        return {"error": "Could not add the column."}
+    with file_service.file_lock(stored.id):
+        # Fresh read under the lock (see _tool_update_rows).
+        document, doc_error = _load_ptable_document(stored)
+        if doc_error:
+            return {"error": doc_error}
+        if name in [col_spec["name"] for col_spec in document["columns"]]:
+            return {"error": f"Column {name!r} already exists."}
+        document["columns"].append({"name": name, "type": ctype})
+        for row in document["rows"]:
+            row.append(default)
+        try:
+            tables_doc.save_table_document(stored, document)
+        except ValueError as exc:
+            return {"error": str(exc) or "Invalid table value."}
+        except Exception:  # noqa: BLE001 - IO/SQLAlchemy must not 500 raw
+            return {"error": "Could not add the column."}
     return {"ok": True, "file_id": stored.id,
             "column": {"name": name, "type": ctype},
-            "total_columns": len(document["columns"])}
+            "total_columns": len(document["columns"]),
+            "ui": {"type": "table_changed", "file_id": stored.id}}
 
 
 # No per-section toggles (dashboards/notebooks precedent): the admin page

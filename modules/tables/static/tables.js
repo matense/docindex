@@ -98,6 +98,9 @@
     var start = 0;
     var busy = false;
     var filtered = false;
+    var sortCol = null;
+    var sortDir = "asc";
+    var lastSql = "";
     var colNames = readColNames();
     var headSnapshot = theadRow ? theadRow.innerHTML : "";
 
@@ -151,13 +154,28 @@
       if (!theadRow) return;
       theadRow.textContent = "";
       colNames = [];
+      var gut = document.createElement("th");
+      gut.className = "tables-gutter";
+      gut.textContent = "#";
+      gut.title = "Row number";
+      theadRow.appendChild(gut);
       for (var i = 0; i < columns.length; i++) {
         colNames.push(columns[i].name);
         var th = document.createElement("th");
+        th.title = "Click to sort";
+        th.style.cursor = "pointer";
         var name = document.createElement("div");
         name.className = "font-semibold";
         name.textContent = columns[i].name;
         th.appendChild(name);
+        if (sortCol === columns[i].name) {
+          var mark = document.createElement("span");
+          mark.className = "tables-sort-ind";
+          mark.textContent = sortDir === "asc" ? " ▲" : " ▼";
+          name.appendChild(mark);
+          th.setAttribute("aria-sort",
+            sortDir === "asc" ? "ascending" : "descending");
+        }
         if (columns[i].type) {
           var badge = document.createElement("span");
           badge.className = "col-type col-type-" + columns[i].type;
@@ -202,6 +220,12 @@
       var canEdit = editable && !filtered;
       for (var i = 0; i < rows.length; i++) {
         var tr = document.createElement("tr");
+        var gut = document.createElement("td");
+        gut.className = "tables-gutter";
+        gut.textContent = String(start + i + 1);
+        gut.setAttribute("data-del-r", String(start + i));
+        gut.title = "Row " + (start + i + 1) + " — click to delete";
+        tr.appendChild(gut);
         for (var j = 0; j < rows[i].length; j++) {
           var td = document.createElement("td");
           td.textContent = rows[i][j];
@@ -209,12 +233,34 @@
             td.contentEditable = "true";
             td.setAttribute("data-r", String(start + i));
             td.setAttribute("data-c", colNames[j]);
+            td.setAttribute("data-orig", rows[i][j]);
             td.title = "Click to edit";
           }
           tr.appendChild(td);
         }
         tbody.appendChild(tr);
       }
+    }
+
+    // Schema pills: click a column to insert it into the SQL filter.
+    function renderSchemaPills() {
+      var box = document.getElementById("tables-schema");
+      if (!box) return;
+      box.textContent = "";
+      colNames.forEach(function (name) {
+        var b = document.createElement("button");
+        b.type = "button";
+        b.className = "btn btn-ghost btn-xs font-mono";
+        b.textContent = name;
+        b.title = "Insert column into the SQL filter";
+        b.addEventListener("click", function () {
+          if (!sqlInput) return;
+          var token = '"' + name.replace(/"/g, '""') + '" ';
+          sqlInput.value = (sqlInput.value ? sqlInput.value + " " : "") + token;
+          sqlInput.focus();
+        });
+        box.appendChild(b);
+      });
     }
 
     function paintStatus() {
@@ -258,7 +304,12 @@
         runQuery(next);
         return;
       }
-      timedFetch(baseUrl() + "/rows?offset=" + next + "&limit=" + pageSize)
+      var url = baseUrl() + "/rows?offset=" + next + "&limit=" + pageSize;
+      if (sortCol) {
+        url += "&sort_col=" + encodeURIComponent(sortCol) +
+               "&sort_dir=" + encodeURIComponent(sortDir);
+      }
+      timedFetch(url)
         .then(function (resp) {
           if (!resp.ok) throw new Error("rows fetch failed: " + resp.status);
           return resp.json();
@@ -277,6 +328,7 @@
 
     function runQuery(next) {
       var sql = sqlInput ? sqlInput.value : "";
+      lastSql = sql;
       showLoading(true);
       timedFetch(baseUrl() + "/query", {
         method: "POST",
@@ -309,6 +361,9 @@
       if (busy) return;
       if (sqlInput) sqlInput.value = "";
       filtered = false;
+      sortCol = null;
+      sortDir = "asc";
+      lastSql = "";
       showError(null);
       if (theadRow) {
         theadRow.innerHTML = headSnapshot;
@@ -339,6 +394,9 @@
       var col = td.getAttribute("data-c") || "";
       var value = td.textContent;
       if (row < 0 || !col) return;
+      // Unchanged blur: no POST, no version snapshot (the server also
+      // short-circuits identical writes as a second layer).
+      if (value === td.getAttribute("data-orig")) return;
       showError(null);
       timedFetch(baseUrl() + "/cell", {
         method: "POST",
@@ -358,6 +416,7 @@
           }
           clearCellError(td);
           td.textContent = out.data.value;
+          td.setAttribute("data-orig", out.data.value);
           if (status) status.textContent = "Saved.";
           paintStatusSoon();
         })
@@ -376,6 +435,44 @@
       if (td && td.getAttribute("contenteditable") === "true") {
         commitEdit(td);
       }
+    });
+    // Row delete affordance: click the gutter number. Guarded like the
+    // AI-refresh skip above — never fire while the user is mid-edit.
+    tbody.addEventListener("click", function (ev) {
+      var gut = ev.target && ev.target.closest
+        ? ev.target.closest("td.tables-gutter") : null;
+      if (!gut || !tbody.contains(gut)) return;
+      var row = parseInt(gut.getAttribute("data-del-r") || "-1", 10);
+      if (row < 0 || busy) return;
+      var active = document.activeElement;
+      if (active && tbody.contains(active) &&
+          active.getAttribute("contenteditable") === "true") return;
+      if (!window.confirm("Delete row " + (row + 1) +
+          "? A version is snapshotted first.")) return;
+      showLoading(true);
+      timedFetch(baseUrl() + "/row", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "delete", row: row })
+      })
+        .then(function (resp) {
+          return resp.json().then(function (data) {
+            return { ok: resp.ok, data: data };
+          });
+        })
+        .then(function (out) {
+          showLoading(false);
+          if (!out.ok || !out.data.ok) {
+            showError((out.data && out.data.error) || "Could not delete the row.");
+            return;
+          }
+          if (typeof out.data.total === "number") total = out.data.total;
+          loadWindow(Math.max(0, Math.min(start, Math.max(0, total - 1))));
+        })
+        .catch(function (err) {
+          showLoading(false);
+          showError(failMessage(err, "Could not delete the row."));
+        });
     });
     tbody.addEventListener("keydown", function (ev) {
       var td = ev.target;
@@ -399,6 +496,93 @@
       }
     });
     if (resetBtn) resetBtn.addEventListener("click", resetFilter);
+    if (theadRow) theadRow.addEventListener("click", function (ev) {
+      if (busy) return;
+      var th = ev.target && ev.target.closest
+        ? ev.target.closest("th") : null;
+      if (!th || !theadRow.contains(th)) return;
+      // First cell is the gutter (no column behind it).
+      var idx = Array.prototype.indexOf.call(theadRow.children, th) - 1;
+      if (idx < 0 || idx >= colNames.length) return;
+      var name = colNames[idx];
+      if (sortCol === name) sortDir = sortDir === "asc" ? "desc" : "asc";
+      else { sortCol = name; sortDir = "asc"; }
+      showLoading(true);
+      loadWindow(0);
+    });
+    var exportBtn = document.getElementById("tables-export");
+    if (exportBtn) exportBtn.addEventListener("click", function () {
+      var url = baseUrl() + "/export.csv";
+      if (filtered && lastSql) url += "?sql=" + encodeURIComponent(lastSql);
+      window.location.href = url;
+    });
+    var addRowBtn = document.getElementById("tables-add-row");
+    if (addRowBtn) addRowBtn.addEventListener("click", function () {
+      if (busy) return;
+      showLoading(true);
+      timedFetch(baseUrl() + "/row", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({})
+      })
+        .then(function (resp) {
+          return resp.json().then(function (data) {
+            return { ok: resp.ok, data: data };
+          });
+        })
+        .then(function (out) {
+          showLoading(false);
+          if (!out.ok || !out.data.ok) {
+            showError((out.data && out.data.error) || "Could not add a row.");
+            return;
+          }
+          if (typeof out.data.total === "number") total = out.data.total;
+          loadWindow(start);
+        })
+        .catch(function (err) {
+          showLoading(false);
+          showError(failMessage(err, "Could not add a row."));
+        });
+    });
+    var addColBtn = document.getElementById("tables-add-col");
+    if (addColBtn) addColBtn.addEventListener("click", function () {
+      if (busy) return;
+      var spec = window.prompt(
+        'New column "name" or "name:type" (text, number, date, category):', "");
+      if (spec === null) return;
+      spec = (spec || "").trim();
+      if (!spec) return;
+      var name = spec, type = "text";
+      var cut = spec.indexOf(":");
+      if (cut !== -1) {
+        name = spec.slice(0, cut).trim();
+        type = spec.slice(cut + 1).trim() || "text";
+      }
+      if (!name) return;
+      showLoading(true);
+      timedFetch(baseUrl() + "/column", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: name, type: type })
+      })
+        .then(function (resp) {
+          return resp.json().then(function (data) {
+            return { ok: resp.ok, data: data };
+          });
+        })
+        .then(function (out) {
+          showLoading(false);
+          if (!out.ok || !out.data.ok) {
+            showError((out.data && out.data.error) || "Could not add a column.");
+            return;
+          }
+          loadWindow(start);
+        })
+        .catch(function (err) {
+          showLoading(false);
+          showError(failMessage(err, "Could not add a column."));
+        });
+    });
     if (saveAsBtn) saveAsBtn.addEventListener("click", function () {
       showError(null);
       showLoading(true);
@@ -635,6 +819,7 @@
       var row = parseInt(el.getAttribute("data-r") || "-1", 10);
       var col = el.getAttribute("data-c") || "";
       if (row < 0 || !col) return;
+      if (el.textContent === el.getAttribute("data-orig")) return;
       try {
         fetch(baseUrl() + "/cell", {
           method: "POST", keepalive: true,
@@ -673,6 +858,7 @@
       }
     }
     hydrateServerRows();
+    renderSchemaPills();
 
     // AI chat @here + bridge pickers know which table is open.
     window.currentFile = { id: Number(fileId),
