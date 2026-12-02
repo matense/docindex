@@ -5059,3 +5059,27 @@ def test_stream_settle_handles_deleted_card_cleanly(app, user, enabled):
         live = dash_doc.load(db.session.get(StoredFile, fid))
         kept = next(c for c in live["cards"] if c["id"] == cid2)
         assert kept["result"] == {"v": 2}
+
+# --- Neon V2 Block 5, Task 5.2: list delete + rename ---
+
+def test_dashboard_list_delete_and_rename(auth_client, app, user, enabled):
+    drive_id = _drive(app, user)
+    fid = _create(app, user, drive_id, "Old name")
+    html = auth_client.get("/m/dashboards/").data.decode()
+    assert "dash-del" in html  # hover delete affordance
+    assert "dash-rename" in html  # inline rename affordance
+    r = auth_client.post(f"/m/dashboards/{fid}/rename",
+                         data={"name": "New name"})
+    assert r.status_code in (200, 302)
+    with app.app_context():
+        assert db.session.get(StoredFile, fid).name == "New name.pdash"
+    html = auth_client.get("/m/dashboards/").data.decode()
+    assert "New name" in html
+    r = auth_client.post(f"/m/dashboards/{fid}/delete")
+    assert r.get_json()["ok"] is True
+    with app.app_context():
+        # delete trashes (blobs kept), mirroring notebooks — the row stays
+        # but the dashboard disappears from the list.
+        assert db.session.get(StoredFile, fid).deleted_at is not None
+    html = auth_client.get("/m/dashboards/").data.decode()
+    assert "New name" not in html
