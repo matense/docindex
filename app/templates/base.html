@@ -32,7 +32,7 @@
          compiled from app/templates + app/static/js + modules) -->
     <link rel="stylesheet" href="{{ url_for('static', filename='css/tailwind.local.css') }}?v=3" type="text/css" />
     <script src="{{ url_for('static', filename='js/ui.js') }}?v=2" defer></script>
-    <script src="{{ url_for('static', filename='js/main.js') }}?v=1" defer></script>
+    <script src="{{ url_for('static', filename='js/main.js') }}?v=2" defer></script>
     <!-- FontAwesome for icons (vendored, same version as before) -->
     <link rel="stylesheet" href="{{ url_for('static', filename='vendor/font-awesome/6.0.0/css/all.min.css') }}">
     <!-- Highlight.js (vendored) -->
@@ -389,6 +389,30 @@
             <script src="{{ url_for('static', filename='js/automation_runs_widget.js') }}?v=3" defer></script>
             {% endif %}
             <script src="{{ url_for('static', filename='js/spa.js') }}?v=2" defer></script>
+            <!-- 8.1: universal command palette (Ctrl+K / Cmd+K) -->
+            <dialog id="cmd-palette-modal" class="modal">
+                <div class="modal-box glass-panel max-w-xl p-0">
+                    <div class="flex items-center gap-2 px-4 py-3 border-b border-base-content/10">
+                        <i class="fas fa-terminal opacity-50"></i>
+                        <input id="cmd-palette-input" type="text"
+                               placeholder="Type a command or search files…"
+                               class="input input-ghost w-full" autocomplete="off"
+                               spellcheck="false" aria-label="Command palette">
+                        <kbd class="kbd kbd-xs opacity-50">esc</kbd>
+                    </div>
+                    <div class="flex gap-1 px-4 pt-2" role="tablist" aria-label="Result categories">
+                        <button type="button" class="btn btn-ghost btn-xs" data-cmd-tab="all">All</button>
+                        <button type="button" class="btn btn-ghost btn-xs" data-cmd-tab="files">Files</button>
+                        <button type="button" class="btn btn-ghost btn-xs" data-cmd-tab="actions">Actions</button>
+                        <button type="button" class="btn btn-ghost btn-xs" data-cmd-tab="drives">Drives</button>
+                    </div>
+                    <div id="cmd-palette-results" class="max-h-80 overflow-y-auto p-2"></div>
+                    <div class="px-4 py-2 text-[11px] opacity-40 border-t border-base-content/10">
+                        ↑↓ navigate · Enter open · Esc close
+                    </div>
+                </div>
+                <form method="dialog" class="modal-backdrop"><button>close</button></form>
+            </dialog>
         </div>
     {% else %}
         <!-- Auth layout (login/register) -->

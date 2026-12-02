@@ -176,7 +176,7 @@ def _table_file(app, user_id, name="rows.csv"):
 def test_base_shell_core_pins(auth_client, app, user):
     html = auth_client.get("/").data.decode()
     assert "js/ui.js?v=2" in html
-    assert "js/main.js?v=1" in html
+    assert "js/main.js?v=2" in html
     assert "js/ai_common.js?v=4" in html
     assert "js/ai_core.js?v=8" in html
     assert "css/style.css?v=21" in html
