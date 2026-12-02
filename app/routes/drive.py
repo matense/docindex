@@ -605,6 +605,36 @@ def similar(file_id):
         for f, s in pairs]})
 
 
+@bp.route("/file/<int:file_id>/backlinks")
+@login_required
+def backlinks(file_id):
+    """"Referenced by": notebooks, dashboards, workflows and chats using
+    this file (lazy-loaded by the file view panel)."""
+    from ..services import backlinks_service
+    stored = db.session.get(StoredFile, file_id)
+    if (stored is None or stored.user_id != current_user.id
+            or stored.deleted_at is not None):
+        return jsonify({"error": "Not found."}), 404
+    if stored.drive is not None and stored.drive.deleted_at is not None:
+        return jsonify({"error": "Not found."}), 404  # drive is trashed
+    links = []
+    for backlink in backlinks_service.get_backlinks(current_user, file_id):
+        kind, target_id = backlink["kind"], backlink["id"]
+        try:
+            if kind == "notebook":
+                url = url_for("notebooks.editor", file_id=target_id)
+            elif kind == "dashboard":
+                url = url_for("dashboards.editor", file_id=target_id)
+            elif kind == "workflow":
+                url = url_for("automation.editor", workflow_id=target_id)
+            else:
+                url = url_for("search.results", mode="ai", conv=target_id)
+        except Exception:  # noqa: BLE001 - module off or route renamed
+            url = None
+        links.append({**backlink, "url": url})
+    return jsonify({"backlinks": links})
+
+
 @bp.route("/file/<int:file_id>/summary")
 @login_required
 def file_summary(file_id):

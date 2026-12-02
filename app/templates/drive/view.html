@@ -38,6 +38,10 @@
             <button type="button" class="btn btn-ghost btn-sm" id="similar-toggle" title="Files with similar content">
                 <i class="fas fa-clone"></i> Similar
             </button>
+            <button type="button" class="btn btn-ghost btn-sm" id="backlinks-toggle" title="Notebooks, dashboards, workflows and chats using this file">
+                <i class="fas fa-share-nodes"></i> Referenced by
+                <span id="backlinks-count" class="badge badge-ghost badge-sm hidden"></span>
+            </button>
             <button type="button" class="btn btn-ghost btn-sm" id="history-toggle"
                     onclick="document.getElementById('history-panel').classList.toggle('hidden'); this.classList.toggle('btn-active')">
                 <i class="fas fa-clock-rotate-left"></i> History
@@ -85,6 +89,64 @@
                 });
             } catch (err) {
                 body.textContent = 'Similar files unavailable right now.';
+                body.className = 'text-sm opacity-60';
+            }
+        });
+    })();
+    </script>
+
+    <!-- Referenced by (backlinks) -->
+    <div id="backlinks-panel" class="hidden">
+        <div id="backlinks-body" class="text-sm opacity-60">Loading references…</div>
+    </div>
+    <script>
+    (function () {
+        const btn = document.getElementById('backlinks-toggle');
+        const panel = document.getElementById('backlinks-panel');
+        const body = document.getElementById('backlinks-body');
+        const count = document.getElementById('backlinks-count');
+        if (!btn || !panel) return;
+        let loaded = false;
+        btn.addEventListener('click', async () => {
+            const opening = panel.classList.contains('hidden');
+            panel.classList.toggle('hidden');
+            btn.classList.toggle('btn-active', opening);
+            if (!opening || loaded) return;
+            loaded = true;
+            try {
+                const resp = await fetch('{{ url_for('drive.backlinks', file_id=file.id) }}',
+                                         { headers: { 'Accept': 'application/json' } });
+                const data = await resp.json().catch(() => ({}));
+                if (!resp.ok) throw new Error(data.error || 'unavailable');
+                const links = data.backlinks || [];
+                if (count) {
+                    count.textContent = links.length;
+                    count.classList.toggle('hidden', !links.length);
+                }
+                if (!links.length) {
+                    body.textContent = 'Nothing references this file yet.';
+                    body.className = 'text-sm opacity-60';
+                    return;
+                }
+                const icons = { notebook: 'fa-book-open', dashboard: 'fa-table-cells',
+                                workflow: 'fa-gear', chat: 'fa-comments' };
+                body.innerHTML = '';
+                body.className = 'flex flex-col gap-1';
+                links.forEach(l => {
+                    const a = document.createElement('a');
+                    a.className = 'link link-hover text-sm truncate';
+                    a.title = (l.kind || '') + (l.detail ? ' · ' + l.detail : '');
+                    if (l.url) a.href = l.url;
+                    else { a.removeAttribute('href'); a.classList.add('opacity-60'); }
+                    const icon = document.createElement('i');
+                    icon.className = 'fas ' + (icons[l.kind] || 'fa-link') + ' mr-1 opacity-50';
+                    a.appendChild(icon);
+                    a.appendChild(document.createTextNode(
+                        (l.kind ? l.kind + ': ' : '') + l.name));
+                    body.appendChild(a);
+                });
+            } catch (err) {
+                body.textContent = 'References unavailable right now.';
                 body.className = 'text-sm opacity-60';
             }
         });
