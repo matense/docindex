@@ -2,7 +2,7 @@
 {% block title %}{{ file.name }} - Tables{% endblock %}
 {% block content %}
 <div class="mx-auto w-full flex flex-col gap-3" id="tables-grid"
-     data-file-id="{{ file.id }}" data-total="{{ total }}"
+     data-file-id="{{ file.id }}" data-file-name="{{ file.name }}" data-total="{{ total }}"
      data-page-size="{{ page_size }}"
      {% if editable %}data-editable="1"{% endif %}>
     <div class="flex items-center gap-3">
@@ -199,5 +199,17 @@
     </div>
     <form method="dialog" class="modal-backdrop"><button>close</button></form>
 </dialog>
-<script src="{{ url_for('tables.static', filename='tables.js') }}?v=2"></script>
+<script>
+(function () {
+    function boot() { window.TablesViewer.mount(document.getElementById("tables-grid")); }
+    // SPA page swaps don't execute external <script src> tags, so load the
+    // viewer script on demand — it stays cached in window after first load
+    // (same pattern as notebooks/edit.html).
+    if (window.TablesViewer) return boot();
+    var s = document.createElement("script");
+    s.src = {{ (url_for('tables.static', filename='tables.js') + '?v=3')|tojson }};
+    s.onload = boot;
+    document.head.appendChild(s);
+})();
+</script>
 {% endblock %}

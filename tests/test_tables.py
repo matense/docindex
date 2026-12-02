@@ -1066,3 +1066,26 @@ def test_query_and_rows_keep_column_stats(auth_client, app, user,
     rby_name = {c["name"]: c for c in rows["columns"]}
     assert rby_name["price"].get("stats") is not None
     assert rby_name["price"]["stats"]["sum"] == "3"
+
+# --- Neon V2 Block 4, Task 4.1: SPA-safe mount + hydration + currentFile ---
+
+def test_tables_view_uses_spa_safe_mount_and_sets_current_file(auth_client, app, user, tables_enabled):
+    from pathlib import Path
+    _write_table_file(app, user, "v.ptable", "ptable", _ptable_payload())
+    with app.app_context():
+        from app.models import StoredFile
+        fid = StoredFile.query.filter_by(name="v.ptable").one().id
+    html = auth_client.get(f"/m/tables/{fid}").data.decode()
+    # SPA-safe inline bootstrap loader (no dead static script tag).
+    assert "window.TablesViewer" in html
+    assert "tables.js?v=3" in html
+    assert "tables.js?v=4" not in html
+    assert "<script src=\"{{ url_for(\'tables.static\'" not in html
+    js = Path("modules/tables/static/tables.js").read_text(encoding="utf-8")
+    assert "window.TablesViewer = { mount: init" in js
+    assert "unmount: teardown" in js
+    # Boot hydrates the server-rendered rows so they are editable at once.
+    assert "data-orig" in js
+    # AI chat @here + live AI refresh wiring.
+    assert "window.currentFile" in js
+    assert "table_changed" in js

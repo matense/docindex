@@ -50,7 +50,24 @@
     return fallback;
   }
 
+  // Teardown for SPA navigation (no page unload fires): drop timers and
+  // window/document handlers. Called at the start of every mount (a
+  // re-mounted page must not stack listeners) and on spa:navigate.
+  var teardownFns = [];
+  var statusTimer = null;
+  function onTeardown(fn) {
+    teardownFns.push(fn);
+  }
+  function teardown() {
+    var fn;
+    while ((fn = teardownFns.pop())) {
+      try { fn(); } catch (err) { /* best effort */ }
+    }
+    if (statusTimer) { clearTimeout(statusTimer); statusTimer = null; }
+  }
+
   function init() {
+    teardown();  // re-mounting must not stack window listeners
     var mount = document.getElementById("tables-grid");
     if (!mount) return;
     var fileId = mount.getAttribute("data-file-id");
@@ -349,7 +366,6 @@
         });
     }
 
-    var statusTimer = null;
     function paintStatusSoon() {
       if (statusTimer) clearTimeout(statusTimer);
       statusTimer = setTimeout(paintStatus, 1500);
@@ -628,13 +644,60 @@
       } catch (err) { /* best effort: unload is fire-and-forget */ }
     }
     window.addEventListener("beforeunload", flushPendingCell);
+    onTeardown(function () {
+      window.removeEventListener("beforeunload", flushPendingCell);
+    });
+
+    // Hydrate the server-rendered first window: without this the initial
+    // 50 rows stay plain <td> until the user pages away and back, so a
+    // .ptable cannot be edited right after load (or after SPA navigation).
+    function hydrateServerRows() {
+      if (!editable || filtered || !tbody) return;
+      var trs = tbody.querySelectorAll("tr");
+      for (var hi = 0; hi < trs.length; hi++) {
+        var cells = trs[hi].querySelectorAll("td");
+        var tds = [];
+        for (var gi = 0; gi < cells.length; gi++) {
+          if (cells[gi].className.indexOf("tables-gutter") === -1) tds.push(cells[gi]);
+        }
+        for (var hj = 0; hj < tds.length && hj < colNames.length; hj++) {
+          var td = tds[hj];
+          td.contentEditable = "true";
+          td.setAttribute("data-r", String(start + hi));
+          td.setAttribute("data-c", colNames[hj]);
+          td.setAttribute("data-orig", td.textContent);
+          td.title = "Click to edit";
+        }
+        var gut = trs[hi].querySelector("td.tables-gutter");
+        if (gut) gut.setAttribute("data-del-r", String(start + hi));
+      }
+    }
+    hydrateServerRows();
+
+    // AI chat @here + bridge pickers know which table is open.
+    window.currentFile = { id: Number(fileId),
+      name: mount.getAttribute("data-file-name") || "" };
+
+    // Live AI refresh: a tables.* tool mutating the open file asks the
+    // viewer to reload its window. Skipped while the user is mid-edit so
+    // a background refresh never wipes a draft.
+    function onUiAction(e) {
+      var detail = (e && e.detail) || {};
+      if (detail.type !== "table_changed") return;
+      if (String(detail.file_id) !== String(fileId)) return;
+      var active = document.activeElement;
+      if (active && tbody.contains(active) &&
+          active.getAttribute("contenteditable") === "true") return;
+      loadWindow(start);
+    }
+    window.addEventListener("docindex-ui-action", onUiAction);
+    onTeardown(function () {
+      window.removeEventListener("docindex-ui-action", onUiAction);
+    });
+    document.addEventListener("spa:navigate", teardown, { once: true });
 
     paintStatus();
   }
 
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", init);
-  } else {
-    init();
-  }
+  window.TablesViewer = { mount: init, unmount: teardown };
 })();

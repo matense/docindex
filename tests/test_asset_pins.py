@@ -18,7 +18,7 @@ Inventory (old -> new):
   automation/run.html + ai_core.js + drive.js: run_form.js 1->2 (hardcoded)
   whiteboards/board.html: wb-editor.js 1->2
   dashboards/edit.html + list.html: dashboard.css 14->15, dashboard.js 37->38 (X2 endRunAll guard; ?v=37 predated the branch)
-  tables/view.html: tables.js none->2 (added)
+  tables/view.html: tables.js none->2 (added) ->3 (SPA mount, 4.1)
 """
 
 import importlib.util
@@ -267,7 +267,7 @@ def test_dashboards_edit_pin(auth_client, app, user, all_modules):
 def test_tables_view_pin(auth_client, app, user, all_modules):
     fid = _table_file(app, user)
     html = auth_client.get(f"/m/tables/{fid}").data.decode()
-    assert "tables.js?v=2" in html
+    assert "tables.js?v=3" in html
 
 
 # ---------------------------------------------------------------------------
