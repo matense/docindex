@@ -637,7 +637,13 @@ def test_tables_index_describes_viewer(auth_client, tables_enabled):
     assert resp.status_code == 200
     body = resp.data.decode()
     assert "Tables" in body and "New Table" in body
-    assert "T2" not in body
+    # "T2" is an internal skeleton label that must not leak into the hub
+    # copy — but random base64 CSRF tokens can contain it, so strip the
+    # token carrier + scripts before asserting (flaky otherwise).
+    import re
+    visible = re.sub(r'<meta name="csrf-token"[^>]*>', "", body)
+    visible = re.sub(r"<script.*?</script>", "", visible, flags=re.S)
+    assert "T2" not in visible
 
 
 def test_tables_extensions_single_sourced():
