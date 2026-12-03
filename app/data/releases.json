@@ -1,6 +1,43 @@
 {
   "releases": [
     {
+      "version": "0.1.25",
+      "date": "2026-12-03",
+      "title": "Neon V2: command palette, backlinks, automation triggers",
+      "sections": [
+        {
+          "title": "New",
+          "icon": "fa-sparkles",
+          "entries": [
+            "Universal command palette (Ctrl+K / Cmd+K): jump to any file, run actions, or switch drives from the keyboard — new notebook, table dataset, dashboard or workflow, ask the AI about the current file, and a light/dark theme toggle.",
+            "\"Referenced by\" on every file: the file view now lists the notebooks, dashboards, workflows and chats that use it, backed by a knowledge graph combining explicit file links, shared hashtags and semantic neighbors.",
+            "Tables hub: a dedicated Tables page groups datasets by drive and folder, with one-click blank or CSV/TSV/XLSX import, plus spreadsheet ergonomics in the viewer — click-to-sort columns, add row/column, CSV export and row delete with confirm.",
+            "Automation event triggers in the editor toolbar: enable automatic runs on file uploads and drive syncs, scoped by drive, folder and filename pattern — no raw JSON required.",
+            "Automation editor safety net: 30-step undo/redo (Ctrl+Z / Ctrl+Y), Cancel truly reverts inspector edits, and an amber \"Unsaved changes\" guard blocks accidental navigation before the autosave lands.",
+            "Dashboard variables editor: define {{ name }} variables with defaults visually in the Builder — no raw JSON — with per-variable usage counts; changing a value in View mode re-runs only the cards using it."
+          ]
+        },
+        {
+          "title": "Improved",
+          "icon": "fa-wrench",
+          "entries": [
+            "Dashboard Builder saves now preserve background run results and newly AI-added cards instead of overwriting them, and card runs no longer block saves while executing.",
+            "Chat full-page mode reaches parity (summarize, wired chips, live sidebar) with one-click bridges that build real notebooks and dashboards.",
+            "Notebook cells gained chart output from script results, thinner autosaves and structured serialization so the AI understands tables and code.",
+            "Automation inspector validates required fields before Done, and the scheduler only fires event rules matching their configured event type."
+          ]
+        },
+        {
+          "title": "Fixed",
+          "icon": "fa-bug-slash",
+          "entries": [
+            "AI Settings accepts private LAN provider URLs (self-hosted Ollama/LM Studio on 10/8, 172.16/12, 192.168/16, Tailscale, IPv6 ULA) with a request-time SSRF re-check; metadata and link-local stay blocked.",
+            "Synced folders with symlinks are pruned fail-closed, trashed drives are guarded everywhere, and notebook AI guards (lock/hide) are enforced on notebook nodes."
+          ]
+        }
+      ]
+    },
+    {
       "version": "0.1.24",
       "date": "2026-11-23",
       "title": "AI Settings accepts private LAN provider URLs",
