@@ -566,6 +566,14 @@ dialog[data-dlg="link"] .dash-pickrow:disabled { opacity: .55; cursor: default; 
 .dash-var-input { width: 130px; }
 .dash-varbar .dash-hint { margin-left: auto; }
 
+/* 5.3: Builder visual variables editor (C4 filter bar, edit side). */
+.dash-vars-list { display: flex; flex-direction: column; gap: 6px; }
+.dash-var-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.dash-var-row code { opacity: .65; white-space: nowrap; min-width: 90px; }
+.dash-var-key { width: 140px; }
+.dash-var-val { width: 170px; flex: 1; min-width: 120px; }
+.dash-var-row .dash-hint { margin-left: auto; }
+
 /* C6: AI access toggles — tinted when active (notebooks nb-on mirror). */
 #dash-lock-btn.dash-on { color: oklch(var(--wa)); }
 #dash-hide-btn.dash-on { color: oklch(var(--in)); }

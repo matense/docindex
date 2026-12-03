@@ -792,6 +792,8 @@ def _tool_read_file(user, file_id, start=0, length=20_000):
               .first())
     if not stored:
         return {"error": "File not found."}
+    if stored.drive is not None and stored.drive.deleted_at is not None:
+        return {"error": "File not found."}  # the whole drive is trashed
     guarded = _file_guard_error(user, stored)
     if guarded:
         return {"error": guarded}

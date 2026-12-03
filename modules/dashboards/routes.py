@@ -793,12 +793,17 @@ def run_cards(file_id):
 
 
 def _settle_stream_card(stored_id, card_id, status, result, trace,
-                        artifact_ids=()):
+                        artifact_ids=(), run_id=None):
     """Persist a streamed run outcome; shared settle shape with run_cards."""
     with engine_service.dashboard_lock(stored_id):
         live = db.session.get(StoredFile, stored_id)
         fresh = doc_service.load(live)
-        card = next(c for c in fresh["cards"] if c.get("id") == card_id)
+        card = next((c for c in fresh["cards"]
+                     if c.get("id") == card_id), None)
+        if card is None:
+            return
+        if run_id is not None and card.get("runId") != run_id:
+            return
         elapsed = doc_service.run_elapsed(stored_id, card.get("runId"))
         doc_service.run_finished(stored_id, card.get("runId"))
         card["status"] = status
@@ -896,7 +901,7 @@ def run_card_stream(file_id):
                                 stored_id, card_id, "done",
                                 frame.get("result"),
                                 frame.get("trace") or [],
-                                frame.get("artifact_ids") or [])
+                                frame.get("artifact_ids") or [], run_id=run_id)
                             yield "data: " + json.dumps(
                                 {"t": "done", "card_id": card_id,
                                  "result": frame.get("result"),
@@ -916,17 +921,17 @@ def run_card_stream(file_id):
                                     stored_id, card_id, "done",
                                     frame.get("result"),
                                     frame.get("trace") or [],
-                                    frame.get("artifact_ids") or [])
+                                    frame.get("artifact_ids") or [], run_id=run_id)
                                 return
                     except Exception:  # noqa: BLE001 - drain must settle
                         db.session.rollback()
                         _settle_stream_card(
                             stored_id, card_id, "error",
-                            {"error": "The run failed."}, [])
+                            {"error": "The run failed."}, [], run_id=run_id)
                 except engine_service.MissingInputError as exc:
                     result = {"error": str(exc)}
                     _settle_stream_card(stored_id, card_id, "error",
-                                        result, [])
+                                        result, [], run_id=run_id)
                     yield "data: " + json.dumps(
                         {"t": "done", "card_id": card_id, "result": result,
                          "trace": []}) + "\n\n"
@@ -934,7 +939,7 @@ def run_card_stream(file_id):
                     db.session.rollback()
                     result = {"error": (str(exc) or "The run failed.")[:500]}
                     _settle_stream_card(stored_id, card_id, "error",
-                                        result, [])
+                                        result, [], run_id=run_id)
                     yield "data: " + json.dumps(
                         {"t": "done", "card_id": card_id, "result": result,
                          "trace": []}) + "\n\n"
@@ -946,16 +951,16 @@ def run_card_stream(file_id):
                     result, artifact_ids, trace = engine_service.run_card(
                         live, card_snapshot, live_user.id)
                     _settle_stream_card(stored_id, card_id, "done",
-                                        result, trace, artifact_ids)
+                                        result, trace, artifact_ids, run_id=run_id)
                 except engine_service.MissingInputError as exc:
                     result = {"error": str(exc)}
                     _settle_stream_card(stored_id, card_id, "error",
-                                        result, [])
+                                        result, [], run_id=run_id)
                 except Exception as exc:  # noqa: BLE001
                     db.session.rollback()
                     result = {"error": (str(exc) or "The run failed.")[:500]}
                     _settle_stream_card(stored_id, card_id, "error",
-                                        result, [])
+                                        result, [], run_id=run_id)
                 yield "data: " + json.dumps(
                     {"t": "done", "result": result, "trace": trace},
                     default=str) + "\n\n"
@@ -971,16 +976,16 @@ def run_card_stream(file_id):
                         live, doc_service.load(live), card_snapshot,
                         live_user, files)
                     _settle_stream_card(stored_id, card_id, "done",
-                                        result, [])
+                                        result, [], run_id=run_id)
                 except engine_service.MissingInputError as exc:
                     result = {"error": str(exc)}
                     _settle_stream_card(stored_id, card_id, "error",
-                                        result, [])
+                                        result, [], run_id=run_id)
                 except Exception as exc:  # noqa: BLE001
                     db.session.rollback()
                     result = {"error": (str(exc) or "The run failed.")[:500]}
                     _settle_stream_card(stored_id, card_id, "error",
-                                        result, [])
+                                        result, [], run_id=run_id)
                 yield "data: " + json.dumps(
                     {"t": "done", "result": result, "trace": []},
                     default=str) + "\n\n"
@@ -992,7 +997,7 @@ def run_card_stream(file_id):
                     if frame.get("t") == "done":
                         _settle_stream_card(
                             stored_id, card_id, "done",
-                            frame.get("result"), frame.get("trace") or [])
+                            frame.get("result"), frame.get("trace") or [], run_id=run_id)
                         yield "data: " + json.dumps(frame,
                                                     default=str) + "\n\n"
                         return
@@ -1005,23 +1010,23 @@ def run_card_stream(file_id):
                             _settle_stream_card(
                                 stored_id, card_id, "done",
                                 frame.get("result"),
-                                frame.get("trace") or [])
+                                frame.get("trace") or [], run_id=run_id)
                             return
                 except Exception as exc:  # noqa: BLE001 - drain must settle
                     db.session.rollback()
                     _settle_stream_card(
                         stored_id, card_id, "error",
                         {"error": (str(exc) or "The run failed.")[:500]},
-                        [])
+                        [], run_id=run_id)
             except engine_service.MissingInputError as exc:
                 result = {"error": str(exc)}
-                _settle_stream_card(stored_id, card_id, "error", result, [])
+                _settle_stream_card(stored_id, card_id, "error", result, [], run_id=run_id)
                 yield "data: " + json.dumps(
                     {"t": "done", "result": result, "trace": []}) + "\n\n"
             except Exception as exc:  # noqa: BLE001 - errors surface on card
                 db.session.rollback()
                 result = {"error": (str(exc) or "The run failed.")[:500]}
-                _settle_stream_card(stored_id, card_id, "error", result, [])
+                _settle_stream_card(stored_id, card_id, "error", result, [], run_id=run_id)
                 yield "data: " + json.dumps(
                     {"t": "done", "result": result, "trace": []}) + "\n\n"
 

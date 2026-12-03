@@ -20,6 +20,7 @@
      data-contract-url="{{ url_for('automation.run_contract', workflow_id=workflow.id) }}"
      data-schedule-params="{{ (workflow.schedule_params or '{}') | e }}"
      data-schedule-file="{{ (schedule_file | tojson) if schedule_file else '' }}"
+     data-trigger-event="{{ (workflow.trigger_event or '') | e }}"
      data-flags-url="{{ url_for('automation.ai_flags', workflow_id=workflow.id) }}">
 
     <!-- Toolbar -->
@@ -46,6 +47,54 @@
                 title="Values the schedule replays every run (nobody is there to answer the run form)">
             <i class="fas fa-clipboard-list"></i><span class="hidden lg:inline">Schedule values</span>
         </button>
+        <span class="relative inline-flex">
+            <button type="button" id="wf-event-trigger"
+                    class="btn btn-ghost btn-sm gap-1 {{ 'btn-active text-warning' if workflow.trigger_event }}"
+                    title="Run automatically on file events — uploads and drive syncs"
+                    aria-haspopup="true" aria-expanded="false">
+                <i class="fas fa-bolt"></i><span class="hidden lg:inline">Event</span>
+            </button>
+            <div id="wf-event-pop"
+                 class="wf-event-pop glass-panel rounded-2xl p-4 hidden"
+                 role="dialog" aria-label="Event trigger rule">
+                <div class="text-[11px] uppercase tracking-wide opacity-50 mb-2">
+                    Run on file events
+                </div>
+                <label class="flex flex-col gap-1 text-xs mb-2">Event type
+                    <select id="wf-evt-type" class="select select-bordered select-sm w-full">
+                        <option value="any">Any file event (upload + sync)</option>
+                        <option value="file.uploaded">File uploaded</option>
+                        <option value="file.synced">Drive synced</option>
+                    </select>
+                </label>
+                <label class="flex flex-col gap-1 text-xs mb-2">Drive scope
+                    <select id="wf-evt-drive" class="select select-bordered select-sm w-full">
+                        <option value="">All drives</option>
+                        {% for d in drives %}
+                        <option value="{{ d.id }}">{{ d.name }}</option>
+                        {% endfor %}
+                    </select>
+                </label>
+                <label class="flex flex-col gap-1 text-xs mb-2">Folder filter
+                    <input id="wf-evt-folder" type="text" placeholder="e.g. Invoices (optional)"
+                           class="input input-bordered input-sm w-full" autocomplete="off">
+                </label>
+                <label class="flex flex-col gap-1 text-xs mb-3">Filename pattern
+                    <input id="wf-evt-pattern" type="text" placeholder="e.g. *.csv or report_*.pdf"
+                           class="input input-bordered input-sm w-full" autocomplete="off"
+                           spellcheck="false">
+                </label>
+                <div class="flex items-center justify-between gap-2">
+                    <button type="button" id="wf-evt-clear"
+                            class="btn btn-ghost btn-sm gap-1 text-error" title="Remove the event trigger">
+                        <i class="fas fa-xmark"></i> Disable
+                    </button>
+                    <button type="button" id="wf-evt-apply" class="btn btn-primary btn-sm gap-1">
+                        <i class="fas fa-check"></i> Apply
+                    </button>
+                </div>
+            </div>
+        </span>
         <a href="{{ url_for('behaviors.index') }}"
            class="btn btn-ghost btn-sm gap-1" title="Behaviors & personas library" aria-label="Behaviors and personas library">
             <i class="fas fa-masks-theater"></i><span class="hidden lg:inline">Styles</span>
@@ -239,7 +288,7 @@
 </dialog>
 
 <link rel="stylesheet" href="{{ url_for('automation.static', filename='vendor/drawflow.min.css') }}?v=4">
-<link rel="stylesheet" href="{{ url_for('automation.static', filename='automation.css') }}?v=7">
+<link rel="stylesheet" href="{{ url_for('automation.static', filename='automation.css') }}?v=8">
 <script>
 // Palette search (no dependency on automation.js load order).
 (function () {
@@ -291,7 +340,7 @@ window.currentWorkflow = { id: {{ workflow.id }},
             return;
         }
         const s = document.createElement('script');
-        s.src = "{{ url_for('automation.static', filename='automation.js') }}?v=3";
+        s.src = "{{ url_for('automation.static', filename='automation.js') }}?v=5";
         s.onload = () => window.AutomationEditor.mount(
             document.getElementById('automation-editor-root'));
         document.body.appendChild(s);

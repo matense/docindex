@@ -158,7 +158,7 @@ def api_save(file_id):
     try:
         saved = board_service.save_board(
             stored, scene, note="Editor save", source="edit",
-            skip_snapshot=not checkpoint)
+            force_checkpoint=checkpoint)
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     return jsonify({"ok": True,

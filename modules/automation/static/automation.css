@@ -1429,3 +1429,16 @@ body.perf-mode .wf-row-running {
 body.perf-mode .wf-preview-log-row {
     animation: none !important;
 }
+
+/* 6.1: event trigger popover — floats under the toolbar Event button. */
+.wf-event-pop {
+    position: absolute;
+    top: calc(100% + 8px);
+    left: 0;
+    z-index: 40;
+    width: 290px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22);
+}
+.wf-event-pop.hidden {
+    display: none;
+}

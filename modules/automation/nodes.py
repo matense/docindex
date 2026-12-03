@@ -418,8 +418,6 @@ def _exec_input_drive(ctx, config, inputs):
             "answers; a run cannot proceed without a drive.)")
     ctx["log"](f"using drive '{drive.name}'")
     return p_drive(drive.id, drive.name)
-    ctx["log"](f"using drive '{drive.name}'")
-    return p_drive(drive.id, drive.name)
 
 
 def _exec_input_param(ctx, config, inputs):
@@ -456,9 +454,6 @@ def _exec_input_param(ctx, config, inputs):
         return p_text(str(value).strip())
     if kind in ("number", "boolean", "date"):
         return p_text(_normalize_param_value(kind, value))
-    return p_text(str(value))
-    if kind == "file":
-        return load_file_payload(ctx["user"], value, log=ctx["log"])
     return p_text(str(value))
 
 
@@ -1228,6 +1223,9 @@ def _exec_notebook_input(ctx, config, inputs):
     stored = doc.get_notebook(notebook_id, ctx["user"].id)
     if stored is None:
         raise WorkflowError(f"Notebook #{notebook_id} does not exist.")
+    err = doc.ai_error(stored, write=False)
+    if err:
+        raise WorkflowError(err)
     cell_id = str(config.get("cell_id") or "").strip()
     if cell_id:
         # Read one picked cell instead of the whole notebook.
@@ -1290,6 +1288,9 @@ def _exec_notebook_output(ctx, config, inputs, outputs):
             stored = None
         if stored is None:
             raise WorkflowError(f"Notebook #{notebook_id} does not exist.")
+        err = doc.ai_error(stored, write=True)
+        if err:
+            raise WorkflowError(err)
         document = doc.load(stored)
         cell_id = str(config.get("cell_id") or "").strip()
         if cell_id:

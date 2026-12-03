@@ -10,7 +10,9 @@ import io
 import os
 import re
 import stat
+import threading
 from contextlib import contextmanager
+from functools import wraps
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from urllib.parse import quote, urlsplit, urlunsplit
 
@@ -50,6 +52,36 @@ INSPECT_MESSAGE = "Git could not inspect this repository. Check its path, permis
 
 class GitSyncError(ValueError):
     pass
+
+
+# --- per-repository serialization -------------------------------------------
+
+# Working-tree and index mutations (commit, discard, fetch, push, merge
+# steps) must never run concurrently on the same checkout: overlapping
+# dulwich operations corrupt .git/index. One lock per repository id keeps
+# drives independent of each other (P1-REL-4).
+_REPO_LOCKS = {}
+_REPO_LOCKS_GUARD = threading.Lock()
+
+
+def _repo_lock(repository):
+    """The mutex serializing mutations of one repository checkout."""
+    key = getattr(repository, "id", None) or getattr(repository, "path", None)
+    with _REPO_LOCKS_GUARD:
+        lock = _REPO_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _REPO_LOCKS[key] = lock
+        return lock
+
+
+def _serialized(fn):
+    """Run a repository-mutating entry point under its per-repo lock."""
+    @wraps(fn)
+    def wrapper(repository, *args, **kwargs):
+        with _repo_lock(repository):
+            return fn(repository, *args, **kwargs)
+    return wrapper
 
 
 # --- repository access -------------------------------------------------------
@@ -792,6 +824,7 @@ def check_remote_access(repository):
     return bool(auth)
 
 
+@_serialized
 def fetch(repository):
     root = repository_root(repository.path)
     with _open(root) as repo:
@@ -809,6 +842,7 @@ def fetch(repository):
         )
 
 
+@_serialized
 def push(repository):
     root = repository_root(repository.path)
     with _open(root) as repo:
@@ -862,6 +896,7 @@ def validate_branch_name(name):
     return name
 
 
+@_serialized
 def push_to_new_branch(repository, name):
     """Publish the current HEAD on ``refs/heads/<name>`` of the upstream remote.
 
@@ -933,6 +968,7 @@ def pull_request_url(remote_url, source_branch, target_branch):
 
 # --- merge review --------------------------------------------------------------------
 
+@_serialized
 def start_merge(repository):
     root = repository_root(repository.path)
     with _open(root) as repo:
@@ -1050,6 +1086,7 @@ def _hydrate_cloud_placeholder(path):
         close_handle(handle)
 
 
+@_serialized
 def discard_change(repository, path):
     """Discard all staged and unstaged changes for exactly one current file."""
     root = repository_root(repository.path)
@@ -1155,6 +1192,7 @@ def _stage(repo, paths, failure_message):
         raise GitSyncError(failure_message) from exc
 
 
+@_serialized
 def resolve_conflicts(repository, paths, choice):
     root = repository_root(repository.path)
     with _open(root) as repo:
@@ -1199,6 +1237,7 @@ def resolve_conflicts(repository, paths, choice):
             _stage(repo, [path], "Git could not stage the selected conflict resolution. Review the repository status.")
 
 
+@_serialized
 def abort_merge(repository):
     root = repository_root(repository.path)
     with _open(root) as repo:
@@ -1234,6 +1273,7 @@ def _commit(repo, message, identity, failure_message):
     return commit_id.decode("ascii")[:7]
 
 
+@_serialized
 def complete_merge(repository, acknowledge_truncated=False):
     root = repository_root(repository.path)
     with _open(root) as repo:
@@ -1255,6 +1295,7 @@ def complete_merge(repository, acknowledge_truncated=False):
         return commit_id
 
 
+@_serialized
 def commit_selected(repository, paths, message):
     root = repository_root(repository.path)
     message = (message or "").strip()

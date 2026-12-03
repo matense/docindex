@@ -87,11 +87,13 @@ def _expand_event_candidates(batch):
             for file_id in added:
                 yield {"file_id": file_id,
                        "drive_id": payload.get("drive_id"),
-                       "user_id": user_id}
+                       "user_id": user_id,
+                       "event": event_name}
         elif payload.get("file_id") is not None:
             yield {"file_id": payload.get("file_id"),
                    "drive_id": payload.get("drive_id"),
-                   "user_id": user_id}
+                   "user_id": user_id,
+                   "event": event_name}
 
 
 def _folder_path(folder):
@@ -104,10 +106,15 @@ def _folder_path(folder):
         return ""
 
 
-def _rule_matches(rule, drive_id, folder_path, folder_name, filename):
+def _rule_matches(rule, drive_id, folder_path, folder_name, filename,
+                  event=None):
     """True when a file matches an event rule (missing keys match all)."""
     if not isinstance(rule, dict):
         return False
+    want_event = rule.get("event")
+    if want_event not in (None, "", "any", "all"):
+        if event != str(want_event):
+            return False
     want_drive = rule.get("drive_id")
     if want_drive not in (None, ""):
         try:
@@ -187,7 +194,8 @@ def _tick_events(app):
                 continue
             try:
                 if not _rule_matches(rule, drive_id, folder_path,
-                                     folder_name, filename):
+                                     folder_name, filename,
+                                     event=candidate.get("event")):
                     continue
                 if wf.id in started or runtime.has_active_run(wf.id):
                     continue

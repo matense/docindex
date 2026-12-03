@@ -99,6 +99,7 @@ def embed_texts(texts, user=None):
             "Semantic search is off (no embedding model on this connection).")
     if not (cfg["enabled"] and cfg["base_url"]):
         raise ai_service.AIError("AI is not configured.")
+    ai_service._guard_base_url(cfg["base_url"])
     _check_backend_up(cfg["base_url"], model)
     import requests
     ai_service._rate_slot(cfg, block=True)

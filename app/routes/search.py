@@ -1,9 +1,9 @@
-from flask import Blueprint, jsonify, render_template, request
+from flask import Blueprint, jsonify, render_template, request, url_for
 from flask_login import current_user, login_required
 from markupsafe import escape
 from sqlalchemy.orm import selectinload
 
-from ..models import Drive, StoredFile
+from ..models import Drive, FileIndex, StoredFile
 from ..services import drive_service, embedding_service, hashtag_service, search_service
 
 bp = Blueprint("search", __name__)
@@ -31,7 +31,8 @@ def results():
                 current_user, query, limit=50, mode=mode, drive=drive)
             ids = [r["file_id"] for r in adv["results"]]
             files = {f.id: f for f in StoredFile.query.options(
-                selectinload(StoredFile.index)).filter(
+                selectinload(StoredFile.index).defer(
+                    FileIndex.extracted_text)).filter(
                 StoredFile.id.in_(ids)).all()} if ids else {}
             results = []
             for r in adv["results"]:
@@ -77,6 +78,20 @@ def api_search():
         }
         for r in results
     ])
+
+
+@bp.route("/api/knowledge-graph")
+@login_required
+def knowledge_graph():
+    """File graph for /search?mode=graph: explicit file:// links between
+    the user's files, shared-#hashtag edges and top semantic neighbors."""
+    from ..services import backlinks_service
+    drive_id = request.args.get("drive_id", type=int)
+    graph = backlinks_service.build_knowledge_graph(
+        current_user, drive_id=drive_id)
+    for node in graph["nodes"]:
+        node["url"] = url_for("drive.view", file_id=node["id"])
+    return jsonify(graph)
 
 
 @bp.route("/api/drives")

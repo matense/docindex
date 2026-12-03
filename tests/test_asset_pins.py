@@ -6,10 +6,12 @@ stale pins, then the templates/JS are bumped to match. The dashboards-style
 bumped or added pin.
 
 Inventory (old -> new):
-  base.html: ui.js 1->2, ai_common.js 3->4, ai_core.js 6->7, style.css 18->19,
+  base.html: ui.js 1->2, ai_common.js 3->4, ai_core.js 6->7->8 (Block 2.3
+    bridges), style.css 18->19->20 (Block 2.1 sidebar/bridge styles)
+    ->21 (Block 4.4 tables gutter/sort),
     ai_chat.js 21->22, ai_tasks_widget.js 2->3, sync_widget.js 6->7,
     automation_runs_widget.js 2->3, spa.js 1->2, main.js none->1 (added)
-  search/ai.html: ai_page.js 20->21
+  search/ai.html: ai_page.js 20->21->22 (Block 2.1 parity)
   drive/view.html: hashtags.js 5->6, caption.js 2->3
   drive/drive.html + automation list/editor: automation.css 6->7
   notebooks/edit.html: notebook.js 13->14
@@ -17,7 +19,7 @@ Inventory (old -> new):
   automation/run.html + ai_core.js + drive.js: run_form.js 1->2 (hardcoded)
   whiteboards/board.html: wb-editor.js 1->2
   dashboards/edit.html + list.html: dashboard.css 14->15, dashboard.js 37->38 (X2 endRunAll guard; ?v=37 predated the branch)
-  tables/view.html: tables.js none->2 (added)
+  tables/view.html: tables.js none->2 (added) ->3 (SPA mount, 4.1) ->4 (4.4 ergonomics)
 """
 
 import importlib.util
@@ -174,10 +176,10 @@ def _table_file(app, user_id, name="rows.csv"):
 def test_base_shell_core_pins(auth_client, app, user):
     html = auth_client.get("/").data.decode()
     assert "js/ui.js?v=2" in html
-    assert "js/main.js?v=1" in html
+    assert "js/main.js?v=2" in html
     assert "js/ai_common.js?v=4" in html
-    assert "js/ai_core.js?v=7" in html
-    assert "css/style.css?v=19" in html
+    assert "js/ai_core.js?v=8" in html
+    assert "css/style.css?v=21" in html
     assert "js/sync_widget.js?v=7" in html
     assert "js/spa.js?v=2" in html
 
@@ -196,7 +198,7 @@ def test_base_shell_automation_pins(auth_client, app, user, all_modules):
 
 def test_search_ai_page_pin(auth_client, app, user):
     html = auth_client.get("/search?mode=ai").data.decode()
-    assert "js/ai_page.js?v=21" in html
+    assert "js/ai_page.js?v=22" in html
 
 
 # ---------------------------------------------------------------------------
@@ -231,14 +233,14 @@ def test_automation_editor_pins(auth_client, app, user, all_modules):
     _drive(app, user)  # exercises the drives serialization on the page
     wf_id = _workflow(app, user)
     html = auth_client.get(f"/m/automation/{wf_id}").data.decode()
-    assert "automation.js?v=3" in html
+    assert "automation.js?v=5" in html
     assert "run_form.js?v=2" in html
-    assert "automation.css?v=7" in html
+    assert "automation.css?v=8" in html
 
 
 def test_automation_list_pin(auth_client, app, user, all_modules):
     html = auth_client.get("/m/automation/").data.decode()
-    assert "automation.css?v=7" in html
+    assert "automation.css?v=8" in html
 
 
 def test_automation_run_pin(auth_client, app, user, all_modules):
@@ -258,15 +260,15 @@ def test_whiteboards_board_pin(auth_client, app, user, all_modules):
 def test_dashboards_edit_pin(auth_client, app, user, all_modules):
     fid = _dashboard(app, user, _drive(app, user))
     html = auth_client.get(f"/m/dashboards/{fid}").data.decode()
-    assert "dashboard.css?v=15" in html
-    # ?v=38 pins the X2 endRunAll-guard JS — must move with the asset.
-    assert "dashboard.js?v=38" in html
+    assert "dashboard.css?v=16" in html
+    # ?v=39 pins the 5.3 builder variables-editor JS — must move with asset.
+    assert "dashboard.js?v=39" in html
 
 
 def test_tables_view_pin(auth_client, app, user, all_modules):
     fid = _table_file(app, user)
     html = auth_client.get(f"/m/tables/{fid}").data.decode()
-    assert "tables.js?v=2" in html
+    assert "tables.js?v=4" in html
 
 
 # ---------------------------------------------------------------------------

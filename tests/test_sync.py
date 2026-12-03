@@ -2,11 +2,12 @@
 
 import io
 import os
+import shutil
 
 import pytest
 
 from app.extensions import db
-from app.models import Drive, Folder, StoredFile, User
+from app.models import Drive, Folder, StoredFile, User, utcnow
 from app.services import agent_service, file_service, search_service, sync_service
 
 
@@ -899,3 +900,145 @@ def test_sync_resets_provider_progress_before_enumeration(auth_client, app,
     assert job.total == job.processed == 3
     assert job.percent == 100
 
+
+# --- Neon V2 Block 1, Task 1.1 (P0-SEC-1 symlink escape, P1-REL-1 EXDEV) ---
+
+def test_symlink_escape_blocked_on_shared_drive(app, tmp_path, monkeypatch):
+    """P0-SEC-1: file_path must fail closed when source_path escapes the drive root."""
+    from types import SimpleNamespace
+    root = tmp_path / "drive"
+    root.mkdir()
+    outside = tmp_path / "evil.txt"
+    outside.write_text("evil", encoding="utf-8")
+    good = root / "good.txt"
+    good.write_text("ok", encoding="utf-8")
+    drive = SimpleNamespace(source_path=str(root))
+
+    with app.app_context():
+        # direct outside path: refused
+        with pytest.raises(ValueError):
+            file_service.file_path(SimpleNamespace(
+                source_path=str(outside), stored_name="evil.txt",
+                drive=drive))
+        # legit file inside the root: untouched
+        assert file_service.file_path(SimpleNamespace(
+            source_path=str(good), stored_name="good.txt",
+            drive=drive)) == str(good)
+        # symlink inside the root pointing outside: refused (this box has no
+        # symlink privilege, so the islink branch is exercised via monkeypatch)
+        real_islink = os.path.islink
+        monkeypatch.setattr(
+            os.path, "islink",
+            lambda p: True if p == str(root / "link.txt") else real_islink(p))
+        with pytest.raises(ValueError):
+            file_service.file_path(SimpleNamespace(
+                source_path=str(root / "link.txt"), stored_name="link.txt",
+                drive=drive))
+
+
+def test_sync_walk_prunes_symlinked_dirs(auth_client, app, local_folder,
+                                         monkeypatch):
+    """P0-SEC-1: os.walk must not descend into symlinked directories."""
+    _sync_create(auth_client, local_folder)
+    with app.app_context():
+        drive_id = Drive.query.filter(
+            Drive.source_path.isnot(None)).one().id
+    nested = os.path.join(local_folder, "linked")
+    os.makedirs(nested, exist_ok=True)
+    with open(os.path.join(nested, "linked.txt"), "w",
+              encoding="utf-8") as fh:
+        fh.write("linked content")
+    real_islink = os.path.islink
+    monkeypatch.setattr(
+        os.path, "islink",
+        lambda p: True if p == nested else real_islink(p))
+    with app.app_context():
+        drive = db.session.get(Drive, drive_id)
+        sync_service.sync_drive(drive)
+    with app.app_context():
+        assert StoredFile.query.filter_by(name="linked.txt").count() == 0
+
+
+def test_replace_with_upload_same_dir_temp(auth_client, app, local_folder,
+                                           monkeypatch):
+    """P1-REL-1: the temp upload must sit beside the target so os.replace
+    never hits EXDEV on cross-volume shared drives."""
+    from flask import current_app
+    from werkzeug.datastructures import FileStorage
+    _shared_create(auth_client, local_folder)
+    _upload_shared(auth_client, "travel.txt", b"original data")
+    with app.app_context():
+        stored = StoredFile.query.filter_by(name="travel.txt").one()
+        fid = stored.id
+        assert (os.path.dirname(os.path.realpath(stored.source_path))
+                != os.path.realpath(current_app.config["UPLOAD_FOLDER"]))
+    seen = {}
+    real_replace = os.replace
+
+    def spy_replace(src, dst):
+        seen["src"] = src
+        seen["dst"] = dst
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", spy_replace)
+    with app.app_context():
+        stored = db.session.get(StoredFile, fid)
+        result = file_service.replace_with_upload(
+            stored, FileStorage(stream=io.BytesIO(b"new data"),
+                                filename="travel.txt",
+                                content_type="text/plain"))
+        assert result == "replaced"
+    assert (os.path.dirname(os.path.realpath(seen["src"]))
+            == os.path.dirname(os.path.realpath(seen["dst"])))
+    with app.app_context():
+        stored = db.session.get(StoredFile, fid)
+        assert open(stored.source_path, "rb").read() == b"new data"
+
+# --- Neon V2 Block 1, Task 1.4 (P0-MOD-9 cross-DB orphan on folder cascade) ---
+
+def test_sync_vanished_folder_preserves_trashed_files(auth_client, app,
+                                                     local_folder):
+    """Deleting a vanished folder must not cascade-delete trashed files
+    behind purge bookkeeping: they are detached to the drive root first."""
+    _sync_create(auth_client, local_folder)
+    with app.app_context():
+        drive = Drive.query.filter(Drive.source_path.isnot(None)).one()
+        folder = Folder.query.filter_by(drive_id=drive.id,
+                                        name="docs").one()
+        inner = StoredFile.query.filter_by(name="inner.txt").one()
+        inner.deleted_at = utcnow()
+        db.session.commit()
+        drive_id, folder_id, file_id = drive.id, folder.id, inner.id
+    shutil.rmtree(os.path.join(local_folder, "docs"))
+    with app.app_context():
+        drive = db.session.get(Drive, drive_id)
+        sync_service.sync_drive(drive)
+    with app.app_context():
+        assert db.session.get(Folder, folder_id) is None
+        stored = db.session.get(StoredFile, file_id)
+        assert stored is not None  # trashed file survives the folder
+        assert stored.folder_id is None  # ...detached to the drive root
+
+# --- Neon V2 Block 1, Task 1.6 (P1-PERF-3: cancel checkpoints in sync loops) ---
+
+def test_sync_cancel_aborts_inside_thumbnail_loop(auth_client, app,
+                                                 local_folder, monkeypatch):
+    """A cancelled job must abort inside the thumbnail loop (not run to
+    the end appearing frozen)."""
+    from PIL import Image
+    _sync_create(auth_client, local_folder)
+    Image.new("RGB", (4, 4), "red").save(
+        os.path.join(local_folder, "pic.png"))
+    with app.app_context():
+        drive = Drive.query.filter(
+            Drive.source_path.isnot(None)).one()
+        job = sync_service._SyncJob(drive.id, drive.name)
+        real_thumb = file_service._make_thumbnail
+
+        def _cancel_once(path, stored_name):
+            job.cancel()
+            return real_thumb(path, stored_name)
+
+        monkeypatch.setattr(file_service, "_make_thumbnail", _cancel_once)
+        with pytest.raises(sync_service._SyncCancelled):
+            sync_service.sync_drive(drive, job=job)

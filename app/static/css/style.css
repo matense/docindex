@@ -3172,6 +3172,54 @@ figure.nb-figure figcaption {
     transform: translateX(2px);
 }
 
+.ai-conv-row-active {
+    background: oklch(var(--p) / 0.12);
+    border-color: oklch(var(--p) / 0.3);
+}
+
+.ai-conv-del {
+    display: none;
+    flex-shrink: 0;
+}
+
+.ai-conv-row:hover .ai-conv-del {
+    display: inline-flex;
+}
+
+.tables-gutter {
+    width: 1%;
+    white-space: nowrap;
+    opacity: 0.5;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+}
+
+td.tables-gutter {
+    cursor: pointer;
+}
+
+td.tables-gutter:hover {
+    opacity: 1;
+    color: #f87171;
+}
+
+.tables-sort-ind {
+    font-size: 10px;
+    opacity: 0.7;
+}
+
+.ai-bridge-pop {
+    position: fixed;
+    z-index: 120;
+    width: 290px;
+    max-width: calc(100vw - 16px);
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    font-size: 12px;
+}
+
 .ai-conv-ico {
     width: 30px;
     height: 30px;

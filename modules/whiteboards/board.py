@@ -15,6 +15,7 @@ import json
 import math
 import os
 import uuid
+from datetime import UTC, timedelta
 from io import BytesIO
 
 from werkzeug.datastructures import FileStorage
@@ -30,6 +31,10 @@ SCENE_VERSION = 1
 # Dedicated folder per drive holding that drive's whiteboards ("separated by
 # context"). Created on demand.
 WHITEBOARDS_FOLDER = "DocIndex Whiteboards"
+
+# Burst saves collapse into one history entry; explicit checkpoints always
+# snapshot (same discipline as notebooks.doc.SNAPSHOT_INTERVAL).
+SNAPSHOT_INTERVAL = timedelta(minutes=2)
 
 
 def whiteboards_folder(user, drive):
@@ -561,16 +566,33 @@ def last_organize_plan(user):
             .first())
 
 
-def save_board(stored, scene, note="", source="edit", skip_snapshot=False):
+def save_board(stored, scene, note="", source="edit", skip_snapshot=False,
+               force_checkpoint=False):
     """Persist a scene: atomic write + re-index. Snapshots history unless
-    skipped (editor autosaves skip; explicit saves and AI edits keep one)."""
+    skipped (editor autosaves skip; explicit saves and AI edits keep one),
+    throttled so a burst of saves collapses into one FileVersion.
+
+    The whole read-check-write sequence holds the file lock and re-reads
+    the row inside it, so an interleaving AI-tool write cannot slip
+    between the freshness check and the write."""
     _guard_writable(stored)
     scene = validate_scene(scene)
-    if not skip_snapshot:
-        file_service.snapshot_version(stored, source, note=note)
-    data = serialize(scene)
-    path = file_service.file_path(stored)
     with file_service.file_lock(stored.id):
+        # Re-read inside the write lock: the check-then-write window closes
+        # here — an interleaving commit lands in the refreshed row before
+        # the snapshot decision and the write.
+        db.session.refresh(stored)
+        latest = stored.versions[0] if stored.versions else None
+        last_at = latest.created_at if latest else None
+        if last_at is not None and last_at.tzinfo is None:
+            # SQLite returns naive datetimes; utcnow() is timezone-aware.
+            last_at = last_at.replace(tzinfo=UTC)
+        if (not skip_snapshot
+                and (force_checkpoint or last_at is None
+                     or utcnow() - last_at > SNAPSHOT_INTERVAL)):
+            file_service.snapshot_version(stored, source, note=note)
+        data = serialize(scene)
+        path = file_service.file_path(stored)
         tmp_path = f"{path}.tmp-{uuid.uuid4().hex}"
         with open(tmp_path, "w", encoding="utf-8", newline="") as fh:
             fh.write(data)

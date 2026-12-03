@@ -12,6 +12,7 @@ from flask import current_app
 
 from ..models import AIConnection
 from . import ai_usage_service
+from .ssrf import url_block_reason as _ssrf_block_reason
 
 _log = logging.getLogger(__name__)
 
@@ -27,6 +28,21 @@ class AIError(Exception):
     def __init__(self, message, status_code=None):
         super().__init__(message)
         self.status_code = status_code
+
+
+def _guard_base_url(url):
+    """Request-time SSRF re-check (DNS-rebinding window).
+
+    The URL was validated when saved in AI Settings, but DNS may have
+    changed since. User-configured URLs may be loopback/LAN (AI Settings
+    allows any provider URL, flagship Ollama/LAN flows); cloud metadata,
+    link-local, multicast, unspecified and reserved targets stay blocked.
+    """
+    reason = _ssrf_block_reason(url, allow_loopback=True,
+                                allow_private=True)
+    if reason is not None:
+        raise AIError(
+            f"AI backend URL refused (non-public address): {reason}")
 
 
 # Sliding-window rate limiter: rate_key -> deque of request timestamps.
@@ -247,6 +263,7 @@ def chat_completion(messages, model=None, tools=None, tool_choice=None, config=N
     cfg = config or _env_config()
     if not (cfg["enabled"] and cfg["base_url"] and cfg["model"]):
         raise AIError("AI is not configured. Add a connection in AI Settings.")
+    _guard_base_url(cfg["base_url"])
 
     payload = {"model": model or cfg["model"], "messages": messages}
     if tools:
@@ -318,6 +335,7 @@ def chat_completion_stream(messages, model=None, tools=None, tool_choice=None,
     cfg = config or _env_config()
     if not (cfg["enabled"] and cfg["base_url"] and cfg["model"]):
         raise AIError("AI is not configured. Add a connection in AI Settings.")
+    _guard_base_url(cfg["base_url"])
 
     payload = {"model": model or cfg["model"], "messages": messages,
                "stream": True,

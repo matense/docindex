@@ -1,6 +1,15 @@
 import json
 
-from flask import Blueprint, Response, abort, current_app, jsonify, request, stream_with_context
+from flask import (
+    Blueprint,
+    Response,
+    abort,
+    current_app,
+    jsonify,
+    request,
+    stream_with_context,
+    url_for,
+)
 from flask_login import current_user, login_required
 
 from ..extensions import db
@@ -23,6 +32,57 @@ def _get_conversation(conv_id):
     if conv and conv.user_id == current_user.id:
         return conv
     return None
+
+
+def _format_notebook_cell_for_ai(cell):
+    """Structured cells carry their data in meta, not content: flatten
+    todo/table/chart/richtext the same way the editor's cellPlainText
+    does, so the model sees what the user sees (max 2000 chars)."""
+    import re as _re
+    ctype = (cell.get("type") or "")
+    meta = cell.get("meta") or {}
+    if not isinstance(meta, dict):
+        meta = {}
+    if ctype == "todo":
+        lines = ["- [{}] {}".format("x" if i.get("done") else " ",
+                                    i.get("text", ""))
+                 for i in (meta.get("items") or [])]
+        return "\n".join(lines)[:2000]
+    if ctype == "table":
+        headers = meta.get("headers") or []
+        rows = meta.get("rows") or []
+        lines = []
+        if headers:
+            lines.append("| " + " | ".join(str(h) for h in headers) + " |")
+            lines.append("|" + "|".join(["---"] * len(headers)) + "|")
+        for row in rows:
+            cells = list(row) if isinstance(row, (list, tuple)) else [row]
+            lines.append("| " + " | ".join(str(c) for c in cells) + " |")
+        return "\n".join(lines)[:2000]
+    if ctype == "chart":
+        chart = meta.get("chart") or {}
+        if not isinstance(chart, dict):
+            chart = {}
+        bits = ["Chart" + (" ({})".format(chart.get("kind")) if chart.get("kind") else "")
+                + (": {}".format(chart.get("title")) if chart.get("title") else "")]
+        if isinstance(chart.get("labels"), list):
+            bits.append("Labels: " + ", ".join(
+                str(v) for v in chart["labels"]))
+        for ds in (chart.get("datasets") or []):
+            if not isinstance(ds, dict):
+                continue
+            data = ds.get("data")
+            bits.append("Series {}: {}".format(
+                ds.get("label") or "?",
+                ", ".join(str(v) for v in data)
+                if isinstance(data, list) else ""))
+        text = "\n".join(b for b in bits if b)
+        if text != "Chart":
+            return text[:2000]
+    if ctype == "richtext":
+        stripped = _re.sub(r"<[^>]+>", " ", cell.get("content") or "")
+        return " ".join(stripped.split())[:2000]
+    return (cell.get("content") or "")[:2000]
 
 
 def _resolve_context_cell(ref, user_id):
@@ -59,7 +119,7 @@ def _resolve_context_cell(ref, user_id):
         return None, None
     if doc.get("ai_hidden"):
         return None, None  # hidden notebooks stay invisible to the AI
-    preview = (cell.get("content") or "")[:200]
+    preview = _format_notebook_cell_for_ai(cell)
     note = (
         f"The user dragged a cell from the notebook [id {stored.id}] "
         f"{stored.name} into the chat: cell id '{cell_id}' (type "
@@ -500,6 +560,160 @@ def conversation(conv_id):
     })
 
 
+def _bridge_doc_module(kind):
+    """Notebook/dashboard doc service, or None when the module is off."""
+    import importlib
+    try:
+        return importlib.import_module(f"docindex_module_{kind}.doc")
+    except ImportError:
+        return None
+
+
+@bp.route("/bridge-targets")
+@login_required
+def bridge_targets():
+    """Notebook/dashboard pickers for the chat's 1-click insert bridges."""
+    from ..services import module_service
+    out = {"notebooks": [], "dashboards": [],
+           "notebooks_enabled": False, "dashboards_enabled": False}
+    if module_service.is_enabled("notebooks"):
+        nb_doc = _bridge_doc_module("notebooks")
+        if nb_doc is not None:
+            out["notebooks_enabled"] = True
+            for n in nb_doc.list_notebooks(current_user.id):
+                out["notebooks"].append({
+                    "id": n.id, "name": n.name,
+                    "drive_name": n.drive.name if n.drive else None})
+    if module_service.is_enabled("dashboards"):
+        dash_doc = _bridge_doc_module("dashboards")
+        if dash_doc is not None:
+            out["dashboards_enabled"] = True
+            for d in dash_doc.list_dashboards(current_user.id):
+                out["dashboards"].append({
+                    "id": d.id, "name": d.name,
+                    "drive_name": d.drive.name if d.drive else None})
+    return jsonify(out)
+
+
+def _bridge_drive():
+    """Current writable drive for bridge-created files, or (None, error)."""
+    drive = drive_service.get_current_drive(current_user)
+    if drive is None or drive.is_readonly:
+        return None, "No writable drive — create one first."
+    return drive, None
+
+
+@bp.route("/insert-in-notebook", methods=["POST"])
+@login_required
+def insert_in_notebook():
+    """Append one chat answer as a cell (or create the notebook first)."""
+    from ..services import module_service
+    if not module_service.is_enabled("notebooks"):
+        return jsonify({"error": "Notebooks module is disabled."}), 403
+    nb_doc = _bridge_doc_module("notebooks")
+    if nb_doc is None:
+        return jsonify({"error": "Notebooks module is disabled."}), 403
+    data = request.get_json(silent=True) or {}
+    content = (data.get("content") or "").strip()
+    if not content:
+        return jsonify({"error": "Empty content."}), 400
+    cell_type = (data.get("cell_type") or "markdown").strip()
+    if cell_type not in ("markdown", "code", "table"):
+        return jsonify({"error": "Unknown cell type."}), 400
+    target = data.get("notebook_id")
+    try:
+        if target in ("new", None, ""):
+            title = ((data.get("new_title") or "From chat").strip()[:120]
+                     or "From chat")
+            drive, error = _bridge_drive()
+            if error:
+                return jsonify({"error": error}), 400
+            stored = nb_doc.create_notebook(
+                current_user, drive, title,
+                cells=[nb_doc.new_cell(cell_type, content)])
+            document = nb_doc.load(stored)
+        else:
+            try:
+                nb_id = int(target)
+            except (TypeError, ValueError):
+                return jsonify({"error": "Notebook not found."}), 404
+            stored = nb_doc.get_notebook(nb_id, current_user.id)
+            if stored is None:
+                return jsonify({"error": "Notebook not found."}), 404
+            err = nb_doc.ai_error(stored, write=True)
+            if err:
+                return jsonify({"error": err}), 403
+            document = nb_doc.load(stored)
+            document["cells"].append(nb_doc.new_cell(cell_type, content))
+            nb_doc.save_document_ai(stored, document,
+                                    note="Inserted from AI chat")
+        cell_id = document["cells"][-1]["id"]
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify({"ok": True, "file_id": stored.id, "cell_id": cell_id,
+                    "url": url_for("notebooks.editor", file_id=stored.id)})
+
+
+@bp.route("/pin-to-dashboard", methods=["POST"])
+@login_required
+def pin_to_dashboard():
+    """Pin one chat answer as a card (or create the dashboard first)."""
+    from ..services import module_service
+    if not module_service.is_enabled("dashboards"):
+        return jsonify({"error": "Dashboards module is disabled."}), 403
+    dash_doc = _bridge_doc_module("dashboards")
+    if dash_doc is None:
+        return jsonify({"error": "Dashboards module is disabled."}), 403
+    data = request.get_json(silent=True) or {}
+    content = (data.get("content") or "").strip()
+    if not content:
+        return jsonify({"error": "Empty content."}), 400
+    card_type = (data.get("card_type") or "markdown").strip()
+    if card_type not in ("markdown", "kpi", "table"):
+        return jsonify({"error": "Unknown card type."}), 400
+    title = (data.get("title") or "").strip()[:120]
+    if not title:
+        title = ((content.splitlines() or ["Pinned answer"])[0][:120]
+                 or "Pinned answer")
+    target = data.get("dashboard_id")
+    try:
+        if target in ("new", None, ""):
+            new_title = ((data.get("new_title") or "From chat").strip()[:120]
+                         or "From chat")
+            drive, error = _bridge_drive()
+            if error:
+                return jsonify({"error": error}), 400
+            stored = dash_doc.create_dashboard(
+                current_user, drive, new_title)
+            document = dash_doc.load(stored)
+        else:
+            try:
+                dash_id = int(target)
+            except (TypeError, ValueError):
+                return jsonify({"error": "Dashboard not found."}), 404
+            stored = dash_doc.get_dashboard(dash_id, current_user.id)
+            if stored is None:
+                return jsonify({"error": "Dashboard not found."}), 404
+            err = dash_doc.ai_error(stored, write=True)
+            if err:
+                return jsonify({"error": err}), 403
+            document = dash_doc.load(stored)
+        card = dash_doc.new_card(
+            card_type, title=title,
+            prompt="" if card_type == "markdown" else content)
+        if card_type == "markdown":
+            card["result"] = content
+        document["cards"].append(card)
+        dash_doc.save_document_ai(stored, document,
+                                  note="Pinned from AI chat")
+        card_id = card["id"]
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    return jsonify({"ok": True, "file_id": stored.id, "card_id": card_id,
+                    "url": url_for("dashboards.editor",
+                                   file_id=stored.id)})
+
+
 @bp.route("/conversations/<int:conv_id>/delete", methods=["POST"])
 @login_required
 def delete_conversation(conv_id):
@@ -722,6 +936,8 @@ def chat():
     db.session.refresh(task)
     return jsonify({"ok": True, "task": _task_json(task),
                     "conversation_id": conv_id,
+                    "user_message_id": getattr(task, "_user_message_id",
+                                               None),
                     "stream_url": f"/ai/tasks/{task.id}/stream"})
 
 
@@ -1035,6 +1251,8 @@ def file_peek(file_id):
               .first())
     if not stored:
         return jsonify({"error": "Not found"}), 404
+    if stored.drive is not None and stored.drive.deleted_at is not None:
+        return jsonify({"error": "Not found"}), 404  # drive is trashed
     guarded = agent_service._file_guard_error(current_user, stored)
     if guarded:
         return jsonify({"error": guarded}), 403

@@ -33,6 +33,7 @@ from datetime import datetime
 
 from flask import (
     Blueprint,
+    Response,
     abort,
     current_app,
     flash,
@@ -45,7 +46,7 @@ from flask import (
 from flask_login import current_user
 
 from app.extensions import db
-from app.models import Drive, FileIndex, StoredFile
+from app.models import Drive, FileIndex, Folder, StoredFile
 from app.services import drive_service, events, file_service
 
 from . import TABLE_EXTENSIONS
@@ -79,6 +80,100 @@ def _get_table_file(file_id):
     if (stored.extension or "").lower() not in TABLE_EXTENSIONS:
         abort(400, description="Not a table file.")
     return stored
+
+
+def _writable_ptable(file_id):
+    """Owned .ptable StoredFile editable by the user, or (None, response)."""
+    stored = _get_table_file(file_id)
+    if (stored.extension or "").lower() != "ptable":
+        return None, _query_error(
+            "This file is read-only in the viewer — use 'Save as .ptable' "
+            "first, then edit the .ptable copy.", 400)
+    if file_service.is_readonly_file(stored):
+        drive = stored.drive
+        name = drive.name if drive is not None else "synced"
+        return None, _query_error(
+            f"File '{stored.name}' is on read-only drive '{name}' "
+            f"and cannot be edited.", 403)
+    return stored, None
+
+
+class _QueryFailed(ValueError):
+    """Read-only SQL failure with the HTTP status query_api reports."""
+    def __init__(self, message, status=400):
+        super().__init__(message)
+        self.status = status
+
+
+def _run_sql_query(stored, sql):
+    """(header, display_rows) for a read-only SELECT/WITH over the table.
+
+    Raises _QueryFailed carrying the exact status query_api has always
+    reported, so the route stays a thin mapper.
+    """
+    if _first_keyword(sql) not in _SQL_READ_FIRST:
+        raise _QueryFailed(_SQL_GATE_ERROR)
+    try:
+        from docindex_module_pyrun.evaluate import evaluate
+    except ImportError as exc:
+        raise _QueryFailed("pyrun evaluator is unavailable.", 500) from exc
+    try:
+        header, rows = _read_table(stored)
+    except (ValueError, OSError) as exc:
+        raise _QueryFailed(f"Could not read table file: {exc}") from exc
+    files_map = {"f": [_table_csv_text(header, rows)]}
+    code = "res = db.query(" + json.dumps(sql) + ")\nres"
+    try:
+        outcome = evaluate(code, files=files_map)
+    except Exception as exc:  # noqa: BLE001 - the tool boundary never 500s raw
+        raise _QueryFailed("Evaluation failed unexpectedly.", 500) from exc
+    if not isinstance(outcome, dict) or not outcome.get("ok"):
+        error = outcome.get("error") if isinstance(outcome, dict) else None
+        raise _QueryFailed(error or "Query failed.")
+    records = outcome.get("value")
+    if not isinstance(records, list):
+        raise _QueryFailed("Query failed: unexpected result shape.")
+    if not all(isinstance(rec, dict) for rec in records):
+        raise _QueryFailed("Query failed: unexpected result shape.")
+    if not records:
+        return [], []
+    names = [str(key) for key in records[0].keys()]
+    display = [[_cell_text(rec.get(name)) for name in names]
+               for rec in records]
+    return names, display
+
+
+def _sort_rows(header, rows, sort_col, sort_dir):
+    """Full-table sort (server-side, so paging stays consistent)."""
+    if isinstance(sort_col, bool):
+        raise ValueError("Unknown sort column.")
+    if isinstance(sort_col, int):
+        idx = sort_col
+    else:
+        try:
+            idx = list(header).index(sort_col)
+        except ValueError as exc:
+            raise ValueError(f"Unknown column {sort_col!r}.") from exc
+    if not 0 <= idx < len(header):
+        raise ValueError(f"Column {sort_col!r} is out of range.")
+    if sort_dir not in ("asc", "desc"):
+        raise ValueError("sort_dir must be 'asc' or 'desc'.")
+    def _key(row):
+        value = row[idx] if idx < len(row) else ""
+        try:
+            return (0, float(value))
+        except (TypeError, ValueError):
+            return (1, str(value).lower())
+
+    def _missing(row):
+        value = row[idx] if idx < len(row) else None
+        return value is None or (isinstance(value, str)
+                                 and not value.strip())
+    # Missing cells always sink to the bottom, either direction.
+    present = [row for row in rows if not _missing(row)]
+    missing = [row for row in rows if _missing(row)]
+    present.sort(key=_key, reverse=(sort_dir == "desc"))
+    return present + missing
 
 
 def _read_table(stored):
@@ -416,8 +511,240 @@ def _personal_drive():
 
 @bp.get("/")
 def index():
-    return ("Tables module: open a csv, tsv, xlsx or .ptable file to "
-            "browse it in the viewer."), 200
+    """Tables hub: every .ptable/.csv/.tsv/.xlsx across drives, grouped
+    by drive/folder, plus the + New Table wizard."""
+    tables = (StoredFile.query
+              .filter_by(user_id=current_user.id)
+              .filter(StoredFile.deleted_at.is_(None),
+                      StoredFile.extension.in_(TABLE_EXTENSIONS))
+              .order_by(StoredFile.updated_at.desc()).all())
+    return render_template(
+        "tables/list.html",
+        groups=_group_by_location(tables),
+        locations=_locations(),
+        revertable=tables_doc.last_organize_plan(
+            current_user) is not None,
+    )
+
+
+def _group_by_location(tables):
+    """Table rows grouped by drive, then folder within each drive."""
+    drives, order = {}, []
+    for stored in tables:
+        drive_name = stored.drive.name if stored.drive else "No drive"
+        folder_name = stored.folder.name if stored.folder else "/"
+        dkey = stored.drive_id
+        if dkey not in drives:
+            drives[dkey] = {"drive": drive_name, "folders": {},
+                            "folder_order": [], "total": 0}
+            order.append(dkey)
+        group = drives[dkey]
+        fkey = stored.folder_id
+        if fkey not in group["folders"]:
+            group["folders"][fkey] = {"folder": folder_name, "items": []}
+            group["folder_order"].append(fkey)
+        group["folders"][fkey]["items"].append(stored)
+        group["total"] += 1
+    return [{"drive_id": k, "drive": drives[k]["drive"],
+             "total": drives[k]["total"],
+             "folders": [dict(drives[k]["folders"][f], folder_id=f)
+                         for f in drives[k]["folder_order"]]}
+            for k in order]
+
+
+def _locations():
+    """(value, label) choices for the create form: roots + folders of
+    every non-synced drive owned by the user."""
+    choices = []
+    drives = (Drive.query
+              .filter_by(user_id=current_user.id)
+              .order_by(Drive.name).all())
+    for drive in drives:
+        if drive.is_synced:
+            continue
+        choices.append((f"drive:{drive.id}", f"{drive.name} /"))
+        folders = (Folder.query
+                   .filter_by(user_id=current_user.id, drive_id=drive.id)
+                   .order_by(Folder.name).all())
+        for folder in folders:
+            label = " / ".join(f.name for f in folder.breadcrumb())
+            choices.append((f"folder:{folder.id}",
+                            f"{drive.name} / {label}"))
+    return choices
+
+
+def _parse_columns(raw):
+    """Column specs from the wizard: JSON [{name, type}] or a comma list
+    (``name`` or ``name:type``, defaulting to text)."""
+    raw = (raw or "").strip()
+    if not raw:
+        raise ValueError("Add at least one column.")
+    if raw.startswith("["):
+        try:
+            specs = json.loads(raw)
+        except ValueError as exc:
+            raise ValueError(f"Columns JSON is invalid: {exc}") from exc
+        if not isinstance(specs, list) or not specs:
+            raise ValueError("Add at least one column.")
+        cols = []
+        for spec in specs:
+            if isinstance(spec, str):
+                spec = {"name": spec}
+            if (not isinstance(spec, dict)
+                    or not str(spec.get("name", "")).strip()):
+                raise ValueError("Each column needs a name.")
+            cols.append({"name": str(spec["name"]).strip(),
+                         "type": spec.get("type", "text")})
+        return cols
+    cols = []
+    for part in raw.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if ":" in part:
+            name, _, ctype = part.partition(":")
+        else:
+            name, ctype = part, "text"
+        name, ctype = name.strip(), ctype.strip() or "text"
+        if not name:
+            continue
+        cols.append({"name": name, "type": ctype})
+    if not cols:
+        raise ValueError("Add at least one column.")
+    return cols
+
+
+def _read_import(content, ext):
+    """(header, rows) for the + New Table wizard's file import: the same
+    dialect sniffing and rectangular normalization as the viewer readers,
+    straight from upload bytes (no StoredFile row needed)."""
+    if ext == "xlsx":
+        import openpyxl
+        try:
+            wb = openpyxl.load_workbook(io.BytesIO(content), read_only=True,
+                                        data_only=True)
+            try:
+                raw = list(wb.worksheets[0].iter_rows(values_only=True))
+            finally:
+                wb.close()
+        except Exception as exc:
+            raise ValueError(f"Could not read spreadsheet: {exc}") from exc
+        if not raw:
+            raise ValueError("The spreadsheet is empty.")
+        header = [_cell_text(cell) or f"col{i + 1}"
+                  for i, cell in enumerate(raw[0])]
+        width = len(header)
+        data = []
+        for row in raw[1:]:
+            cells = [_xlsx_value(cell) for cell in row]
+            if all(v is None or (isinstance(v, str) and not v.strip())
+                   for v in cells):
+                continue
+            if len(cells) < width:
+                cells = cells + [None] * (width - len(cells))
+            data.append([_cell_text(v) for v in cells[:width]])
+        return header, data
+    text = content.decode("utf-8", errors="replace")
+    if not text.strip():
+        raise ValueError("The file is empty.")
+    delimiter = "\t" if ext == "tsv" else _sniff_delimiter(text[:SNIFF_BYTES])
+    reader = csv.reader(io.StringIO(text), delimiter=delimiter)
+    rows = [row for row in reader
+            if any(cell.strip() for cell in row)]
+    if not rows:
+        raise ValueError("The file is empty.")
+    header = [cell.strip() or f"col{i + 1}"
+              for i, cell in enumerate(rows[0])]
+    width = len(header)
+    data = []
+    for row in rows[1:]:
+        if len(row) < width:
+            row = row + [""] * (width - len(row))
+        data.append(row[:width])
+    return header, data
+
+
+@bp.post("/create")
+def create():
+    """+ New Table wizard: a blank .ptable (custom columns, starter rows)
+    or an imported CSV/TSV/XLSX file, in the drive's DocIndex Tables
+    folder (or the picked location). Redirects to the new viewer."""
+    name = (request.form.get("name") or "").strip()
+    location = request.form.get("location", "")
+    drive, folder = None, None
+    if location.startswith("drive:"):
+        try:
+            drive = db.session.get(Drive, int(location[6:]))
+        except (TypeError, ValueError):
+            drive = None
+        if drive is not None:
+            folder = tables_doc.tables_folder(current_user, drive)
+    elif location.startswith("folder:"):
+        try:
+            folder = db.session.get(Folder, int(location[7:]))
+        except (TypeError, ValueError):
+            folder = None
+        drive = folder.drive if folder else None
+    if drive is None or drive.user_id != current_user.id:
+        abort(404)
+    if drive.is_synced:
+        abort(400, description="Synced drives are read-only.")
+    if folder is not None and folder.user_id != current_user.id:
+        abort(404)
+    upload = request.files.get("file")
+    if upload and (upload.filename or "").strip():
+        filename = upload.filename.strip()
+        ext = os.path.splitext(filename)[1].lower().lstrip(".")
+        if ext not in TABLE_EXTENSIONS or ext == "ptable":
+            abort(400, description="Import a .csv, .tsv or .xlsx file.")
+        try:
+            content = upload.read()
+            if len(content) > current_app.config["MAX_FILE_SIZE"]:
+                abort(400, description="File exceeds the size limit.")
+            header, rows = _read_import(content, ext)
+        except ValueError as exc:
+            abort(400, description=str(exc) or "Could not read the file.")
+        document = tables_doc.new_table(
+            [{"name": h, "type": "text"} for h in header], rows)
+        stem = os.path.splitext(filename)[0].strip() or "table"
+    else:
+        try:
+            columns = _parse_columns(request.form.get("columns", ""))
+        except ValueError as exc:
+            abort(400, description=str(exc))
+        document = tables_doc.new_table(
+            columns, [[""] * len(columns) for _ in range(5)])
+        stem = name or "table"
+    clean = (stem or "table").strip() or "table"
+    target_folder = folder or tables_doc.tables_folder(current_user, drive)
+    if target_folder is None:
+        abort(400, description="No writable folder is available.")
+    folder_id, drive_id = target_folder.id, target_folder.drive_id
+    fname = f"{clean}.ptable"
+    suffix = 2
+    while file_service.find_by_name(current_user.id, drive_id, folder_id,
+                                    fname) is not None:
+        fname = f"{clean} ({suffix}).ptable"
+        suffix += 1
+    stored = StoredFile(
+        name=fname, stored_name=f"{uuid.uuid4().hex}.ptable",
+        extension="ptable", mime_type="application/json",
+        user_id=current_user.id, drive_id=drive_id, folder_id=folder_id)
+    text = tables_doc.serialize(document)
+    path = os.path.join(current_app.config["UPLOAD_FOLDER"],
+                        stored.stored_name)
+    try:
+        with open(path, "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+    except OSError:
+        abort(500, description="Could not save the table.")
+    stored.size = len(text.encode("utf-8"))
+    stored.checksum = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    db.session.add(stored)
+    db.session.commit()
+    from app.services import indexing_service
+    indexing_service.enqueue_index([stored.id])
+    return redirect(url_for("tables.view", file_id=stored.id))
 
 
 @bp.get("/<int:file_id>")
@@ -454,9 +781,151 @@ def rows_api(file_id):
         header, rows = _read_table(stored)
     except (ValueError, OSError) as exc:
         abort(400, description=f"Could not read table file: {exc}")
+    sort_col = request.args.get("sort_col")
+    if sort_col is not None and sort_col != "":
+        try:
+            try:
+                sort_col_parsed = int(sort_col)
+            except (TypeError, ValueError):
+                sort_col_parsed = sort_col
+            rows = _sort_rows(header, rows, sort_col_parsed,
+                              request.args.get("sort_dir", "asc"))
+        except ValueError as exc:
+            abort(400, description=str(exc))
     columns = _columns_with_stats(header, rows)
     window = _display_rows(rows[offset:offset + limit])
     return jsonify({"columns": columns, "rows": window, "total": len(rows)})
+
+
+@bp.post("/<int:file_id>/row")
+def row_api(file_id):
+    """Append a blank row (or delete one) on a .ptable file, under the
+    file lock with throttled versions (same path as cell edits)."""
+    stored, error = _writable_ptable(file_id)
+    if error:
+        return error
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return _query_error("Request body must be a JSON object.")
+    action = payload.get("action", "append")
+    if action not in ("append", "delete"):
+        return _query_error("action must be 'append' or 'delete'.")
+    row = payload.get("row")
+    if action == "delete" and (
+            isinstance(row, bool) or not isinstance(row, int)):
+        return _query_error("Row must be an integer.")
+    with file_service.file_lock(stored.id):
+        try:
+            document = tables_doc.load(_blob_text(stored))
+        except (ValueError, OSError) as exc:
+            return _query_error(f"Could not read table file: {exc}")
+        if action == "delete":
+            if not 0 <= row < len(document["rows"]):
+                return _query_error(f"Row {row} is out of range.")
+            del document["rows"][row]
+        else:
+            width = len(document["columns"])
+            values = payload.get("values")
+            if values is None:
+                values = [""] * width
+            if not isinstance(values, list):
+                return _query_error("values must be a list.")
+            values = (list(values) + [""] * width)[:width]
+            document["rows"].append(values)
+        try:
+            tables_doc.save_table_document(stored, document)
+        except ValueError as exc:
+            return _query_error(str(exc) or "Could not update rows.")
+        except Exception:  # noqa: BLE001 - IO/SQLAlchemy must not 500 raw
+            return _query_error("Could not update rows.", 500)
+    return jsonify({"ok": True, "total": len(document["rows"])})
+
+
+@bp.post("/<int:file_id>/column")
+def column_api(file_id):
+    """Add a column (or retype one) on a .ptable file, under the file
+    lock with throttled versions (same path as cell edits)."""
+    stored, error = _writable_ptable(file_id)
+    if error:
+        return error
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return _query_error("Request body must be a JSON object.")
+    action = payload.get("action", "add")
+    if action not in ("add", "retype"):
+        return _query_error("action must be 'add' or 'retype'.")
+    with file_service.file_lock(stored.id):
+        try:
+            document = tables_doc.load(_blob_text(stored))
+        except (ValueError, OSError) as exc:
+            return _query_error(f"Could not read table file: {exc}")
+        names = [col_spec["name"] for col_spec in document["columns"]]
+        if action == "add":
+            name = payload.get("name", "")
+            if not isinstance(name, str) or not name.strip():
+                return _query_error("Pass a column name.")
+            name = name.strip()
+            ctype = payload.get("type", "text")
+            if ctype not in tables_doc.COLUMN_TYPES:
+                return _query_error(
+                    f"Unknown column type {ctype!r} — use one of "
+                    f"{', '.join(tables_doc.COLUMN_TYPES)}.")
+            if name in names:
+                return _query_error(f"Column {name!r} already exists.")
+            default = payload.get("default", "")
+            document["columns"].append({"name": name, "type": ctype})
+            for doc_row in document["rows"]:
+                doc_row.append(default)
+        else:
+            col = payload.get("col")
+            if isinstance(col, bool) or not isinstance(col, (int, str)):
+                return _query_error(
+                    "col must be a column name or index.")
+            if isinstance(col, int):
+                col_idx = col
+            elif col not in names:
+                return _query_error(f"Unknown column {col!r}.")
+            else:
+                col_idx = names.index(col)
+            if not 0 <= col_idx < len(names):
+                return _query_error(f"Column {col!r} is out of range.")
+            ctype = payload.get("type", "text")
+            if ctype not in tables_doc.COLUMN_TYPES:
+                return _query_error(
+                    f"Unknown column type {ctype!r} — use one of "
+                    f"{', '.join(tables_doc.COLUMN_TYPES)}.")
+            document["columns"][col_idx]["type"] = ctype
+        try:
+            tables_doc.save_table_document(stored, document)
+        except ValueError as exc:
+            return _query_error(str(exc) or "Could not update columns.")
+        except Exception:  # noqa: BLE001 - IO/SQLAlchemy must not 500 raw
+            return _query_error("Could not update columns.", 500)
+    return jsonify({"ok": True,
+                    "total_columns": len(document["columns"])})
+
+
+@bp.get("/<int:file_id>/export.csv")
+def export_csv(file_id):
+    """Download the table (or a SQL-filtered view) as CSV."""
+    stored = _get_table_file(file_id)
+    sql = request.args.get("sql", "") or ""
+    try:
+        if sql.strip():
+            header, rows = _run_sql_query(stored, sql)
+        else:
+            header, rows = _read_table(stored)
+    except _QueryFailed as exc:
+        return _query_error(str(exc), exc.status)
+    except (ValueError, OSError) as exc:
+        return _query_error(f"Could not read table file: {exc}")
+    if not header:
+        header, rows = _read_table(stored)
+    text = _table_csv_text(header, rows)
+    name = (os.path.splitext(stored.name)[0] or "table") + ".csv"
+    return Response(text, mimetype="text/csv",
+                    headers={"Content-Disposition":
+                             f'attachment; filename="{name}"'})
 
 
 # ---------------------------------------------------------------------------
@@ -538,37 +1007,16 @@ def query_api(file_id):
     except ValueError as exc:
         return _query_error(str(exc))
     try:
-        header, rows = _read_table(stored)
-    except (ValueError, OSError) as exc:
-        return _query_error(f"Could not read table file: {exc}")
-    try:
-        from docindex_module_pyrun.evaluate import evaluate
-    except ImportError:
-        return _query_error("pyrun evaluator is unavailable.", 500)
-    files_map = {"f": [_table_csv_text(header, rows)]}
-    code = "res = db.query(" + json.dumps(sql) + ")\nres"
-    try:
-        outcome = evaluate(code, files=files_map)
-    except Exception:  # noqa: BLE001 - the tool boundary never 500s raw
-        return _query_error("Evaluation failed unexpectedly.", 500)
-    if not isinstance(outcome, dict) or not outcome.get("ok"):
-        error = outcome.get("error") if isinstance(outcome, dict) else None
-        return _query_error(error or "Query failed.")
-    records = outcome.get("value")
-    if not isinstance(records, list):
-        return _query_error("Query failed: unexpected result shape.")
-    if not all(isinstance(rec, dict) for rec in records):
-        return _query_error("Query failed: unexpected result shape.")
-    if not records:
+        names, display = _run_sql_query(stored, sql)
+    except _QueryFailed as exc:
+        return _query_error(str(exc), exc.status)
+    if not names:
         return jsonify({"ok": True, "columns": [], "rows": [],
                         "total": 0})
-    names = [str(key) for key in records[0].keys()]
-    display = [[_cell_text(rec.get(name)) for name in names]
-               for rec in records]
     columns = _columns_with_stats(names, display)
     return jsonify({"ok": True, "columns": columns,
                     "rows": display[offset:offset + limit],
-                    "total": len(records)})
+                    "total": len(display)})
 
 
 @bp.post("/<int:file_id>/cell")
@@ -578,21 +1026,14 @@ def cell_api(file_id):
     CSV/TSV/XLSX files are read-only in the viewer — they need "Save as
     .ptable" first, so the original workbook is never mutated in place.
     Files on read-only (mirror synced) drives are rejected with the drive
-    named. The write goes through ``file_service.update_file_content``
-    (version source ``"table-edit"``), so the snapshot-then-write order,
-    size/checksum refresh and shadow refresh all match the file editor.
+    named. The whole read-modify-write runs under file_lock (which is not
+    reentrant), and versions throttle to one per minute, so rapid tabbing
+    across cells collapses into a single history entry instead of
+    snapshotting every blur. Identical writes short-circuit entirely.
     """
-    stored = _get_table_file(file_id)
-    if (stored.extension or "").lower() != "ptable":
-        return _query_error(
-            "This file is read-only in the viewer — use 'Save as .ptable' "
-            "first, then edit the .ptable copy.", 400)
-    if file_service.is_readonly_file(stored):
-        drive = stored.drive
-        name = drive.name if drive is not None else "synced"
-        return _query_error(
-            f"File '{stored.name}' is on read-only drive '{name}' "
-            f"and cannot be edited.", 403)
+    stored, error = _writable_ptable(file_id)
+    if error:
+        return error
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
         return _query_error("Request body must be a JSON object.")
@@ -604,34 +1045,36 @@ def cell_api(file_id):
         return _query_error("Cell row must be an integer.")
     if isinstance(col, bool) or not isinstance(col, (int, str)):
         return _query_error("Cell col must be a column name or index.")
-    try:
-        document = tables_doc.load(_blob_text(stored))
-    except (ValueError, OSError) as exc:
-        return _query_error(f"Could not read table file: {exc}")
-    names = [col_spec["name"] for col_spec in document["columns"]]
-    if isinstance(col, int):
-        col_idx = col
-    elif col not in names:
-        return _query_error(f"Unknown column {col!r}.")
-    else:
-        col_idx = names.index(col)
-    if not 0 <= row < len(document["rows"]):
-        return _query_error(f"Row {row} is out of range.")
-    if not 0 <= col_idx < len(names):
-        return _query_error(f"Column {col!r} is out of range.")
-    document["rows"][row][col_idx] = payload["value"]
-    try:
-        text = tables_doc.serialize(tables_doc.validate(document))
-    except ValueError as exc:
-        return _query_error(str(exc) or "Invalid table value.")
-    try:
-        file_service.update_file_content(stored, text, source="table-edit")
-    except ValueError as exc:
-        return _query_error(str(exc) or "Could not save the cell.")
-    except Exception:  # noqa: BLE001 - IO/SQLAlchemy must not 500 raw
-        return _query_error("Could not save the cell.", 500)
-    return jsonify({"ok": True,
-                    "value": _cell_text(payload["value"])})
+    with file_service.file_lock(stored.id):
+        try:
+            document = tables_doc.load(_blob_text(stored))
+        except (ValueError, OSError) as exc:
+            return _query_error(f"Could not read table file: {exc}")
+        names = [col_spec["name"] for col_spec in document["columns"]]
+        if isinstance(col, int):
+            col_idx = col
+        elif col not in names:
+            return _query_error(f"Unknown column {col!r}.")
+        else:
+            col_idx = names.index(col)
+        if not 0 <= row < len(document["rows"]):
+            return _query_error(f"Row {row} is out of range.")
+        if not 0 <= col_idx < len(names):
+            return _query_error(f"Column {col!r} is out of range.")
+        if _cell_text(document["rows"][row][col_idx]) == _cell_text(
+                payload["value"]):
+            return jsonify({"ok": True,
+                            "value": _cell_text(payload["value"]),
+                            "unchanged": True})
+        document["rows"][row][col_idx] = payload["value"]
+        try:
+            tables_doc.save_table_document(stored, document)
+        except ValueError as exc:
+            return _query_error(str(exc) or "Could not save the cell.")
+        except Exception:  # noqa: BLE001 - IO/SQLAlchemy must not 500 raw
+            return _query_error("Could not save the cell.", 500)
+        return jsonify({"ok": True,
+                        "value": _cell_text(payload["value"])})
 
 
 @bp.post("/<int:file_id>/save-as")

@@ -356,3 +356,48 @@ def test_index_listing_defers_extracted_text(auth_client, app):
     assert b"listed-a.txt" in resp.data
     assert b"listed-b.txt" in resp.data
     assert not any("extracted_text" in s for s in stmts), stmts
+
+# --- Neon V2 Block 1, Task 1.4 (trashed-drive guards) ---
+
+def test_trashed_drive_blocks_move_and_peek(auth_client, app, user):
+    """A healthy file inside a trashed drive must read as gone (peek,
+    summary, similar, AI read tool) and the trashed drive must refuse
+    move/copy destinations."""
+    from app.models import Drive, User
+    from app.services import agent_service, drive_service, file_service
+    _upload(auth_client, "keep.txt", b"keep me")
+    auth_client.post("/drives/create", data={"name": "Archive"},
+                     follow_redirects=True)
+    with app.app_context():
+        fid = StoredFile.query.filter_by(name="keep.txt").one().id
+        archive = Drive.query.filter_by(name="Archive").one().id
+    resp = auth_client.post("/selection/move", data={
+        "file_ids": str(fid), "dest": "", "dest_drive_id": str(archive)})
+    assert resp.get_json()["moved"] == 1  # sanity: healthy move works
+    with app.app_context():
+        user_obj = db.session.get(User, user)
+        drive, error = drive_service.trash_drive(user_obj, archive)
+        assert error is None
+        # restore ONLY the file -> healthy file inside a trashed drive
+        file_service.restore_file(db.session.get(StoredFile, fid))
+        assert db.session.get(StoredFile, fid).deleted_at is None
+        assert db.session.get(Drive, archive).deleted_at is not None
+    assert auth_client.get(f"/file/{fid}/peek").status_code == 404
+    assert auth_client.get(f"/file/{fid}/summary").status_code == 404
+    assert auth_client.get(f"/file/{fid}/similar").status_code == 404
+    with app.app_context():
+        user_obj = db.session.get(User, user)
+        assert "error" in agent_service._tool_read_file(user_obj, fid)
+    _upload(auth_client, "other.txt", b"other")
+    with app.app_context():
+        other = StoredFile.query.filter_by(name="other.txt").one().id
+    resp = auth_client.post("/selection/move", data={
+        "file_ids": str(other), "dest": "", "dest_drive_id": str(archive)})
+    assert resp.get_json() == {"ok": True, "moved": 0, "skipped": 1}
+    resp = auth_client.post("/selection/copy", data={
+        "file_ids": str(other), "folder_ids": "",
+        "dest_drive_id": str(archive), "dest_folder_id": ""})
+    body = resp.get_json()
+    assert body["copied"] == 0 and body["skipped"] == 1
+    with app.app_context():
+        assert db.session.get(StoredFile, other).drive_id != archive

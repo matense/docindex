@@ -57,6 +57,16 @@
                    class="btn btn-ghost btn-xs gap-1"><i class="fas fa-pen"></i> Open</a>
                 <a href="{{ url_for('dashboards.history', file_id=d.file.id) }}"
                    class="btn btn-ghost btn-xs gap-1"><i class="fas fa-clock-rotate-left"></i> History</a>
+                <button type="button" class="btn btn-ghost btn-xs gap-1 dash-rename"
+                        data-id="{{ d.file.id }}" data-name="{{ d.file.name }}"
+                        title="Rename dashboard">
+                    <i class="fas fa-i-cursor"></i> Rename
+                </button>
+                <button type="button" class="btn btn-ghost btn-xs text-error gap-1 dash-del ml-auto"
+                        data-id="{{ d.file.id }}" data-name="{{ d.file.name }}"
+                        title="Delete dashboard">
+                    <i class="fas fa-trash-can"></i> Delete
+                </button>
             </div>
         </div>
         {% endfor %}
@@ -201,6 +211,66 @@
                 });
         });
     }
+    // 5.2: hover delete (inventory confirm) + inline rename. The routes
+    // already exist — this just wires the list buttons to them via fetch
+    // (base.html injects the CSRF token automatically).
+    document.querySelectorAll('.dash-del').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            var id = btn.getAttribute('data-id');
+            var name = btn.getAttribute('data-name') || ('dashboard ' + id);
+            fetch('/m/dashboards/' + id + '/delete-info')
+                .then(function (r) { return r.json(); })
+                .then(function (info) {
+                    var msg = 'Delete "' + name + '"?';
+                    if (info && info.dashboard) {
+                        var bits = [];
+                        var nUp = (info.ownedUploads || []).length;
+                        var nArt = (info.artifacts || []).length;
+                        if (nArt) bits.push(nArt + ' artifact(s)');
+                        if (nUp) bits.push(nUp + ' upload(s)');
+                        msg += bits.length ? '\nAlso deletes: ' + bits.join(', ') + '.'
+                                           : '\nLinked originals are kept.';
+                    }
+                    if (!window.confirm(msg + '\nThis cannot be undone.')) return;
+                    return fetch('/m/dashboards/' + id + '/delete', { method: 'POST' })
+                        .then(function (r) { return r.json(); })
+                        .then(function (out) {
+                            if (!out || !out.ok) {
+                                window.alert((out && out.error) || 'Delete failed.');
+                                return;
+                            }
+                            var card = btn.closest('.glass-panel');
+                            if (card) card.remove();
+                        });
+                })
+                .catch(function () { window.alert('Delete failed.'); });
+        });
+    });
+    document.querySelectorAll('.dash-rename').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            var id = btn.getAttribute('data-id');
+            var raw = btn.getAttribute('data-name') || '';
+            var current = raw.toLowerCase().endsWith('.pdash')
+                ? raw.slice(0, -6) : raw;
+            var next = window.prompt('Rename dashboard', current);
+            if (next == null) return;
+            next = next.trim();
+            if (!next || next === current) return;
+            var fd = new FormData();
+            fd.append('name', next);
+            fetch('/m/dashboards/' + id + '/rename', { method: 'POST', body: fd })
+                .then(function (r) {
+                    if (!r || !r.ok) throw new Error('rename');
+                    btn.setAttribute('data-name', next);
+                    var card = btn.closest('.glass-panel');
+                    var link = card ? card.querySelector('a.font-semibold') : null;
+                    if (link) link.textContent = next;
+                    var del = card ? card.querySelector('.dash-del') : null;
+                    if (del) del.setAttribute('data-name', next);
+                })
+                .catch(function () { window.alert('Rename failed.'); });
+        });
+    });
     // C5 wizard: wire the optional "Generate with AI" step. Loads the
     // dashboards bundle on demand (SPA swaps don't run external script
     // tags — same pattern as edit.html) and no-ops when it is missing.
@@ -210,7 +280,7 @@
             return;
         }
         var s = document.createElement("script");
-        s.src = {{ (url_for('dashboards.static', filename='dashboard.js') + '?v=38')|tojson }};
+        s.src = {{ (url_for('dashboards.static', filename='dashboard.js') + '?v=39')|tojson }};
         s.onload = function () {
             if (window.DashboardEditor && window.DashboardEditor.initDashWizard) {
                 window.DashboardEditor.initDashWizard();

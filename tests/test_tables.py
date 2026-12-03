@@ -4,7 +4,6 @@ import importlib
 import importlib.util
 import os
 import sys
-import tempfile as _tempfile
 import uuid as _uuid
 
 import pytest
@@ -231,23 +230,22 @@ def test_cell_edit_snapshots_version(auth_client, app, user, tables_enabled):
         assert latest.source == "table-edit"
 
 
-def test_cell_edit_readonly_drive_rejects(auth_client, app, user,
+def test_cell_edit_readonly_drive_rejects(auth_client, app, user, tmp_path,
                                           tables_enabled):
+    mirror_root = tmp_path / "archive-mirror"
+    mirror_root.mkdir()
+    (mirror_root / "locked-real.ptable").write_bytes(_ptable_payload())
     with app.app_context():
         drive = _Drive(name="Archive Mirror", user_id=user,
-                       source_path="/tmp/archive-mirror", sync_mode="mirror")
+                       source_path=str(mirror_root), sync_mode="mirror")
         db.session.add(drive)
         db.session.commit()
         did = drive.id
     fid = _write_table_file(app, user, "locked.ptable", "ptable",
                             _ptable_payload())
-    with _tempfile.NamedTemporaryFile(suffix=".ptable",
-                                      delete=False) as tmp:
-        tmp.write(_ptable_payload())
-        real_path = tmp.name
     with app.app_context():
         stored = db.session.get(_StoredFile, fid)
-        stored.source_path = real_path
+        stored.source_path = str(mirror_root / "locked-real.ptable")
         stored.drive_id = did
         db.session.commit()
     r = auth_client.post(f"/m/tables/{fid}/cell",
@@ -638,8 +636,14 @@ def test_tables_index_describes_viewer(auth_client, tables_enabled):
     resp = auth_client.get("/m/tables/")
     assert resp.status_code == 200
     body = resp.data.decode()
-    assert "viewer" in body.lower()
-    assert "T2" not in body
+    assert "Tables" in body and "New Table" in body
+    # "T2" is an internal skeleton label that must not leak into the hub
+    # copy — but random base64 CSRF tokens can contain it, so strip the
+    # token carrier + scripts before asserting (flaky otherwise).
+    import re
+    visible = re.sub(r'<meta name="csrf-token"[^>]*>', "", body)
+    visible = re.sub(r"<script.*?</script>", "", visible, flags=re.S)
+    assert "T2" not in visible
 
 
 def test_tables_extensions_single_sourced():
@@ -790,14 +794,19 @@ def test_save_as_lands_in_tables_folder(auth_client, app, user,
         assert clash.folder.name == "DocIndex Tables"
 
 
-def test_save_as_synced_source_goes_personal(auth_client, app, user,
+def test_save_as_synced_source_goes_personal(auth_client, app, user, tmp_path,
                                              tables_enabled):
     from app.services import events
 
+    mirror_root = tmp_path / "f1-mirror"
+    mirror_root.mkdir()
+    real_path = str(mirror_root / "archived-real.csv")
+    with open(real_path, "wb") as fh:
+        fh.write(b"a,b\n1,2\n")
     with app.app_context():
         db.session.add(_Drive(name="Personal", user_id=user))
         db.session.add(_Drive(name="Archive Mirror", user_id=user,
-                              source_path="/tmp/f1-mirror"))
+                              source_path=str(mirror_root)))
         db.session.commit()
         personal = _Drive.query.filter_by(
             user_id=user, name="Personal").one()
@@ -805,10 +814,6 @@ def test_save_as_synced_source_goes_personal(auth_client, app, user,
         mirror = _Drive.query.filter_by(
             user_id=user, name="Archive Mirror").one()
         mirror_id = mirror.id
-    with _tempfile.NamedTemporaryFile(suffix=".csv",
-                                       delete=False) as tmp:
-        tmp.write(b"a,b\n1,2\n")
-        real_path = tmp.name
     try:
         fid = _write_table_file(app, user, "archived.csv", "csv",
                                 b"placeholder")
@@ -1067,3 +1072,116 @@ def test_query_and_rows_keep_column_stats(auth_client, app, user,
     rby_name = {c["name"]: c for c in rows["columns"]}
     assert rby_name["price"].get("stats") is not None
     assert rby_name["price"]["stats"]["sum"] == "3"
+
+# --- Neon V2 Block 4, Task 4.1: SPA-safe mount + hydration + currentFile ---
+
+def test_tables_view_uses_spa_safe_mount_and_sets_current_file(auth_client, app, user, tables_enabled):
+    from pathlib import Path
+    _write_table_file(app, user, "v.ptable", "ptable", _ptable_payload())
+    with app.app_context():
+        from app.models import StoredFile
+        fid = StoredFile.query.filter_by(name="v.ptable").one().id
+    html = auth_client.get(f"/m/tables/{fid}").data.decode()
+    # SPA-safe inline bootstrap loader (no dead static script tag).
+    assert "window.TablesViewer" in html
+    assert "tables.js?v=4" in html
+    assert "tables.js?v=3" not in html
+    assert "tables-add-row" in html and "tables-add-col" in html
+    assert "tables-export" in html and "tables-schema" in html
+    assert "tables-gutter" in html
+    assert "<script src=\"{{ url_for(\'tables.static\'" not in html
+    js = Path("modules/tables/static/tables.js").read_text(encoding="utf-8")
+    assert "window.TablesViewer = { mount: init" in js
+    assert "unmount: teardown" in js
+    # Boot hydrates the server-rendered rows so they are editable at once.
+    assert "data-orig" in js
+    # AI chat @here + live AI refresh wiring.
+    assert "window.currentFile" in js
+    assert "table_changed" in js
+    assert "sort_col" in js and "export.csv" in js
+    assert '"/row"' in js and '"/column"' in js
+# --- Neon V2 Block 4, Task 4.2: locked edits + 60s version throttle ---
+
+def test_table_cell_edit_locks_and_throttles_rapid_versions(auth_client, app, user, tables_enabled):
+    """Two rapid edits collapse into one FileVersion (60 s throttle), and
+    an unchanged blur snapshots nothing."""
+    fid = _write_table_file(app, user, "t.ptable", "ptable",
+                            _ptable_payload())
+    assert _version_count(app, fid) == 0
+    r = auth_client.post(f"/m/tables/{fid}/cell",
+                         json={"row": 0, "col": "a", "value": "9"})
+    assert r.status_code == 200 and r.get_json()["ok"] is True
+    assert _version_count(app, fid) == 1
+    r = auth_client.post(f"/m/tables/{fid}/cell",
+                         json={"row": 0, "col": "b", "value": "8"})
+    assert r.status_code == 200
+    assert _version_count(app, fid) == 1
+    assert _ptable_cell(app, fid, 0, "a") == "9"
+    assert _ptable_cell(app, fid, 0, "b") == "8"
+    # unchanged blur: no write, no version
+    r = auth_client.post(f"/m/tables/{fid}/cell",
+                         json={"row": 0, "col": "a", "value": "9"})
+    assert r.status_code == 200
+    assert _version_count(app, fid) == 1
+
+# --- Neon V2 Block 4, Task 4.3: tables hub + create wizard ---
+
+def test_tables_index_renders_hub_and_create_route_makes_ptable(auth_client, app, user, tables_enabled):
+    from app.models import Drive, StoredFile
+    auth_client.post("/drives/create", data={"name": "Personal"},
+                     follow_redirects=True)
+    with app.app_context():
+        drive_id = Drive.query.filter_by(name="Personal").one().id
+    r = auth_client.get("/m/tables/")
+    assert r.status_code == 200
+    body = r.data.decode()
+    assert "New Table" in body and "tables-new-modal" in body
+    assert "No tables yet" in body or "table" in body.lower()
+    r = auth_client.post("/m/tables/create",
+                         data={"name": "Sales",
+                               "location": f"drive:{drive_id}",
+                               "columns": "a:number,b:text"},
+                         follow_redirects=False)
+    assert r.status_code in (302, 303)
+    with app.app_context():
+        stored = StoredFile.query.filter_by(name="Sales.ptable").one()
+        new_id = stored.id
+        assert stored.extension == "ptable"
+        from modules.tables import doc as tables_doc
+        with open(_file_service.file_path(stored),
+                  encoding="utf-8") as fh:
+            document = tables_doc.load(fh.read())
+        assert [c["name"] for c in document["columns"]] == ["a", "b"]
+        assert len(document["rows"]) == 5
+    r = auth_client.get("/m/tables/")
+    body = r.data.decode()
+    assert "Sales" in body
+    assert f"/m/tables/{new_id}" in body
+
+# --- Neon V2 Block 4, Task 4.4: row/col endpoints, sort, CSV export ---
+
+def test_tables_add_row_add_col_sort_and_export_csv(auth_client, app, user, tables_enabled):
+    fid = _write_table_file(app, user, "t.ptable", "ptable",
+                            _ptable_payload())
+    r = auth_client.post(f"/m/tables/{fid}/column",
+                         json={"name": "c", "type": "text"})
+    assert r.status_code == 200
+    assert r.get_json()["total_columns"] == 3
+    r = auth_client.post(f"/m/tables/{fid}/row", json={})
+    assert r.status_code == 200
+    assert r.get_json()["total"] == 3
+    assert _ptable_cell(app, fid, 2, "a") == ""
+    r = auth_client.get(f"/m/tables/{fid}/rows",
+                        query_string={"sort_col": "a", "sort_dir": "desc"})
+    assert r.status_code == 200
+    got = r.get_json()
+    assert [row[0] for row in got["rows"]] == ["3", "1", ""]
+    r = auth_client.get(f"/m/tables/{fid}/export.csv")
+    assert r.status_code == 200
+    assert "text/csv" in r.content_type
+    assert "a,b,c" in r.data.decode().splitlines()[0]
+    r = auth_client.get(f"/m/tables/{fid}/export.csv",
+                        query_string={"sql": "SELECT * FROM t0 WHERE a = \'1\'"})
+    assert r.status_code == 200
+    lines = r.data.decode().strip().splitlines()
+    assert len(lines) == 2

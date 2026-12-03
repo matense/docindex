@@ -2,7 +2,7 @@
 {% block title %}{{ file.name }} - Tables{% endblock %}
 {% block content %}
 <div class="mx-auto w-full flex flex-col gap-3" id="tables-grid"
-     data-file-id="{{ file.id }}" data-total="{{ total }}"
+     data-file-id="{{ file.id }}" data-file-name="{{ file.name }}" data-total="{{ total }}"
      data-page-size="{{ page_size }}"
      {% if editable %}data-editable="1"{% endif %}>
     <div class="flex items-center gap-3">
@@ -26,6 +26,20 @@
                aria-label="SQL filter (SELECT or WITH only, over t0)">
         <button id="tables-run" class="btn btn-primary btn-sm" type="button">Run</button>
         <button id="tables-reset" class="btn btn-ghost btn-sm" type="button">Reset</button>
+        <button id="tables-export" class="btn btn-ghost btn-sm gap-1" type="button"
+                title="Download the current view as CSV (full table, or the filtered result)">
+            <i class="fas fa-download"></i> Export CSV
+        </button>
+        {% if editable %}
+        <button id="tables-add-row" class="btn btn-ghost btn-sm gap-1" type="button"
+                title="Append a blank row at the end">
+            <i class="fas fa-plus"></i> Row
+        </button>
+        <button id="tables-add-col" class="btn btn-ghost btn-sm gap-1" type="button"
+                title="Add a column (name or name:type)">
+            <i class="fas fa-plus"></i> Column
+        </button>
+        {% endif %}
         {% if not editable %}
         <button id="tables-saveas" class="btn btn-ghost btn-sm" type="button"
                 title="Convert to an editable .ptable dataset">Save as .ptable</button>
@@ -48,6 +62,8 @@
         </form>
         {% endif %}
     </div>
+    <div id="tables-schema" class="flex flex-wrap items-center gap-1 text-xs"
+         title="Click a column to insert it into the SQL filter"></div>
     <div id="tables-pin-panel" class="hidden flex flex-wrap items-center gap-2">
         <select id="tables-pin-target" class="select select-bordered select-sm min-w-52"
                 aria-label="Dashboard to pin to"></select>
@@ -136,6 +152,7 @@
         <table class="table table-zebra w-full" id="tables-table">
             <thead>
                 <tr>
+                    <th class="tables-gutter" title="Row number — click a body cell to delete its row">#</th>
                     {% for col in columns %}
                     <th>
                         <div class="font-semibold">{{ col.name }}</div>
@@ -157,6 +174,8 @@
             <tbody id="tables-grid-body">
                 {% for row in rows %}
                 <tr>
+                    <td class="tables-gutter" data-del-r="{{ loop.index0 }}"
+                        title="Row {{ loop.index }} — click to delete"> {{ loop.index }}</td>
                     {% for cell in row %}
                     <td>{{ cell }}</td>
                     {% endfor %}
@@ -199,5 +218,17 @@
     </div>
     <form method="dialog" class="modal-backdrop"><button>close</button></form>
 </dialog>
-<script src="{{ url_for('tables.static', filename='tables.js') }}?v=2"></script>
+<script>
+(function () {
+    function boot() { window.TablesViewer.mount(document.getElementById("tables-grid")); }
+    // SPA page swaps don't execute external <script src> tags, so load the
+    // viewer script on demand — it stays cached in window after first load
+    // (same pattern as notebooks/edit.html).
+    if (window.TablesViewer) return boot();
+    var s = document.createElement("script");
+    s.src = {{ (url_for('tables.static', filename='tables.js') + '?v=4')|tojson }};
+    s.onload = boot;
+    document.head.appendChild(s);
+})();
+</script>
 {% endblock %}

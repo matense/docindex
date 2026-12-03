@@ -1,9 +1,11 @@
 import io
 from unittest.mock import patch
 
+from sqlalchemy import event
+
 from app.extensions import db
-from app.models import IndexJob, StoredFile, User
-from app.services import indexing_service
+from app.models import FileIndex, IndexJob, StoredFile, User
+from app.services import indexing_service, search_service
 
 
 def _upload(client, name, content):
@@ -221,3 +223,84 @@ def test_index_queue_pause_resume_admin_ok(auth_client, app, user):
             db.session.get(User, user).is_admin = False
             db.session.commit()
             indexing_service.resume_queue(app)
+
+# --- Neon V2 Block 1, Task 1.6 (P1-PERF-4: batched enqueue lookups) ---
+
+def test_enqueue_index_batches_lookups(auth_client, app):
+    """N+1 guard: enqueueing N files must issue a constant number of
+    lookup SELECTs (files IN (...), jobs IN (...)), not 2 per file."""
+    for i in range(5):
+        _upload(auth_client, f"batch{i}.txt", b"batch content")
+    with app.app_context():
+        fids = [f.id for f in StoredFile.query.order_by(
+            StoredFile.id).all()]
+        assert len(fids) == 5
+        stmts = []
+        engine = db.engine
+
+        def _rec(conn, cursor, statement, params, context, executemany):
+            if statement.strip().upper().startswith("SELECT"):
+                stmts.append(statement)
+
+        event.listen(engine, "before_cursor_execute", _rec)
+        try:
+            assert indexing_service.enqueue_index(fids) == 5
+        finally:
+            event.remove(engine, "before_cursor_execute", _rec)
+        assert len(stmts) <= 3, stmts
+
+# --- Neon V2 Block 1, Task 1.6 (P1-PERF-2: defer extracted_text in bulk loads) ---
+
+def test_keyword_search_skips_extracted_text_column(auth_client, app, user):
+    """Bulk search hydration must not SELECT the bulky extracted_text
+    column (snippets come from FTS; text lazy-loads only on demand)."""
+    _upload(auth_client, "novel.txt",
+            b"the lighthouse keeper watched the storm " * 200)
+    with app.app_context():
+        user_obj = db.session.get(User, user)
+        stmts = []
+        engine = db.engine
+
+        def _rec(conn, cursor, statement, params, context, executemany):
+            stmts.append(statement)
+
+        event.listen(engine, "before_cursor_execute", _rec)
+        try:
+            res = search_service.search_advanced(
+                user_obj, "lighthouse", mode="keyword")
+        finally:
+            event.remove(engine, "before_cursor_execute", _rec)
+        assert res["results"], "expected an FTS hit"
+        hits = [s for s in stmts if "extracted_text" in s]
+        assert not hits, hits
+
+# --- Neon V2 Block 1, Task 1.4 (P0-MOD-9: no orphan idx rows on removal race) ---
+
+def test_index_file_cleans_up_when_file_removed_mid_run(auth_client, app,
+                                                       monkeypatch):
+    """A file deleted by a concurrent remover between extraction and the
+    write tail must not leave orphan file_index/FTS rows behind."""
+    from sqlalchemy import text as _sql
+    _upload(auth_client, "race.txt", b"race me")
+    with app.app_context():
+        fid = StoredFile.query.one().id
+        real_commit = db.session.commit
+        calls = []
+
+        def _commit_once():
+            calls.append(1)
+            if len(calls) == 1:
+                # concurrent remover lands between extraction and our tail
+                victim = db.session.get(StoredFile, fid)
+                if victim is not None:
+                    db.session.delete(victim)
+            return real_commit()
+
+        monkeypatch.setattr(db.session, "commit", _commit_once)
+        indexing_service.index_file(fid, app)
+        assert db.session.get(StoredFile, fid) is None
+        assert FileIndex.query.filter_by(file_id=fid).count() == 0
+        n = db.session.execute(
+            _sql("SELECT COUNT(*) FROM idx.file_fts WHERE rowid = :id"),
+            {"id": fid}).scalar()
+        assert n == 0

@@ -28,7 +28,7 @@ class _FakeResp:
 def _cfg(rpm, key="test"):
     return {
         "enabled": True,
-        "base_url": "https://api.example.com/v1",
+        "base_url": "http://127.0.0.1/v1",
         "api_key": "",
         "model": "m",
         "vision_model": "m",
@@ -84,7 +84,7 @@ def test_provider_429_gets_friendly_error(monkeypatch, app):
 
 def test_config_for_uses_connection_rate_limit(auth_client, app):
     auth_client.post("/settings/ai/add", data={
-        "name": "Limited", "base_url": "https://api.openai.com/v1",
+        "name": "Limited", "base_url": "http://127.0.0.1/v1",
         "api_key": "", "model": "gpt-4o-mini", "vision_model": "",
         "rate_limit_rpm": "7", "is_active": "on",
     }, follow_redirects=True)
@@ -100,7 +100,7 @@ def test_config_for_uses_connection_rate_limit(auth_client, app):
 
 def test_config_for_falls_back_to_default(auth_client, app):
     auth_client.post("/settings/ai/add", data={
-        "name": "Default", "base_url": "https://api.openai.com/v1",
+        "name": "Default", "base_url": "http://127.0.0.1/v1",
         "api_key": "", "model": "gpt-4o-mini", "vision_model": "",
         "is_active": "on",
     }, follow_redirects=True)
@@ -114,14 +114,14 @@ def test_config_for_falls_back_to_default(auth_client, app):
 
 def test_edit_connection_updates_rate_limit(auth_client, app):
     auth_client.post("/settings/ai/add", data={
-        "name": "C", "base_url": "https://api.openai.com/v1",
+        "name": "C", "base_url": "http://127.0.0.1/v1",
         "api_key": "", "model": "gpt-4o-mini", "vision_model": "",
         "is_active": "on",
     }, follow_redirects=True)
     with app.app_context():
         cid = AIConnection.query.one().id
     auth_client.post(f"/settings/ai/{cid}/edit", data={
-        "name": "C", "base_url": "https://api.openai.com/v1",
+        "name": "C", "base_url": "http://127.0.0.1/v1",
         "model": "gpt-4o-mini", "vision_model": "", "rate_limit_rpm": "0",
     }, follow_redirects=True)
     with app.app_context():

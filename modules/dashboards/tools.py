@@ -528,52 +528,69 @@ def _settle_run(stored, card_id, run_id, user_id):
     """Execute one card synchronously and persist its outcome.
 
     Mirrors the POST /run route: MissingInputError and crashes become the
-    card's visible error state, artifacts join the registry, and the result
-    writes through without snapshotting a version."""
+    card visible error state, artifacts join the registry, and the result
+    writes through without snapshotting a version.
+
+    Three phases like routes.run_cards: admit under the lock (cap check +
+    mark running), execute WITHOUT the lock, then settle under the lock
+    with a runId guard so a superseded or deleted card is never clobbered.
+    """
     with engine_service.dashboard_lock(stored.id):
         document = doc_service.load(stored)
         cap = document.get("concurrency",
-                           doc_service.DEFAULT_CONCURRENCY)
+                         doc_service.DEFAULT_CONCURRENCY)
         running = [c.get("id") for c in document.get("cards", [])
                    if c.get("status") == "running"]
         if card_id in running:
-            return {"error": "That card is already running — wait for it "
-                             "to finish, then try again.",
+            return {"error": "That card is already running \u2014 wait for it "
+                    "to finish, then try again.",
                     "already_running": [card_id]}
         if len(running) >= cap:
             return {"error": "The dashboard is already running "
-                             f"{len(running)} card(s) — wait for one to "
-                             "finish, then try again.",
+                    f"{len(running)} card(s) \u2014 wait for one to "
+                    "finish, then try again.",
                     "already_running": running}
         card = next((c for c in document["cards"]
-                     if c.get("id") == card_id), None)
+                    if c.get("id") == card_id), None)
         if card is None:
-            return {"error": f"Unknown card '{card_id}'."}
+            return {"error": f"Unknown card {card_id!r}."}
         card["status"] = "running"
         card["runId"] = run_id
         doc_service.save_document(stored, document)
         doc_service.run_started(stored.id, run_id)
-        try:
-            fresh = doc_service.load(stored)
-            target = next(c for c in fresh["cards"]
-                          if c.get("id") == card_id)
-            result, artifact_ids, trace = engine_service.run_card(
-                stored, target, user_id)
-            status = "done"
-        except engine_service.MissingInputError as exc:
-            result, artifact_ids, trace, status = (
-                {"error": str(exc)}, [], [], "error")
-        except Exception as exc:  # noqa: BLE001 - errors surface on card
-            db.session.rollback()
-            result, artifact_ids, trace, status = (
-                {"error": (str(exc) or "The run failed.")[:500]},
-                [], [], "error")
-        finally:
-            elapsed = doc_service.run_elapsed(stored.id, run_id)
-            doc_service.run_finished(stored.id, run_id)
+    try:
+        fresh = doc_service.load(stored)
+        target = next((c for c in fresh["cards"]
+                      if c.get("id") == card_id), None)
+        if target is None:
+            return {"error": f"Unknown card {card_id!r}."}
+        result, artifact_ids, trace = engine_service.run_card(
+            stored, target, user_id)
+        status = "done"
+    except engine_service.MissingInputError as exc:
+        result, artifact_ids, trace, status = (
+            {"error": str(exc)}, [], [], "error")
+    except Exception as exc:  # noqa: BLE001 - errors surface on card
+        db.session.rollback()
+        result, artifact_ids, trace, status = (
+            {"error": (str(exc) or "The run failed.")[:500]},
+            [], [], "error")
+    finally:
+        elapsed = doc_service.run_elapsed(stored.id, run_id)
+        doc_service.run_finished(stored.id, run_id)
+    with engine_service.dashboard_lock(stored.id):
         settled = doc_service.load(stored)
-        target = next(c for c in settled["cards"]
-                      if c.get("id") == card_id)
+        target = next((c for c in settled["cards"]
+                      if c.get("id") == card_id), None)
+        if target is None or target.get("runId") != run_id:
+            msg = result.get("error") if isinstance(result, dict) else str(result)
+            if status == "error":
+                return {"error": msg, "status": status,
+                        "result": result, "file_id": stored.id,
+                        "card_id": card_id, "run_id": run_id}
+            return {"ok": True, "file_id": stored.id, "card_id": card_id,
+                    "run_id": run_id, "status": status, "result": result,
+                    "superseded": True}
         target["status"] = status
         target["result"] = result
         target["trace"] = trace
@@ -586,13 +603,11 @@ def _settle_run(stored, card_id, run_id, user_id):
                 registry.append(new_id)
         doc_service.save_document(stored, settled)
     if status == "error":
-        message = result.get("error") if isinstance(result, dict) \
-            else str(result)
-        return {"error": message, "status": status, "result": result,
+        msg = result.get("error") if isinstance(result, dict) else str(result)
+        return {"error": msg, "status": status, "result": result,
                 "file_id": stored.id, "card_id": card_id, "run_id": run_id}
     return {"ok": True, "file_id": stored.id, "card_id": card_id,
             "run_id": run_id, "status": status, "result": result}
-
 
 def _tool_run_card(user, args, drive):
     stored, error = _get_owned(user, args.get("file_id"))

@@ -120,6 +120,7 @@
         const form = V.form || null;
         const input = V.input || null;
         const sendBtn = V.sendBtn || null;
+        const summarizeBtn = V.summarizeBtn || null;
         const chipsEl = V.chipsEl || null;
         const mentionEl = V.mentionEl || null;
         const dropOverlay = V.dropOverlay || null;
@@ -212,24 +213,134 @@
         function dashboardsEnabled() {
             return !!document.querySelector('a[href^="/m/dashboards"]');
         }
-        function insertInNotebook(content) {
-            copyWithToast(content || '');  // payload ready in the clipboard
-            const f = window.currentFile;
-            if (f && f.id && /\.pdocnb$/i.test(f.name || '')) {
-                if (window.spaNavigate) window.spaNavigate('/file/' + f.id + '/view');
-            } else if (window.spaNavigate) {
-                window.spaNavigate('/m/notebooks/');
-            }
-            if (window.uiToast) window.uiToast('Answer copied — paste it as a new cell in the notebook.', 'info');
+        // Real 1-click bridges (Block 2.3): insert/pin the answer into a
+        // module file through the bridge APIs — no more clipboard stubs.
+        function closeBridgePopover() {
+            const old = document.querySelector('.ai-bridge-pop');
+            if (old) old.remove();
+            document.removeEventListener('click', closeBridgePopoverOutside, true);
         }
-        function pinToDashboard(content) {
-            copyWithToast(content || '');  // payload ready in the clipboard
-            if (window.spaNavigate) window.spaNavigate('/m/dashboards/');
-            if (window.uiToast) window.uiToast('Answer copied — create a card from it in the dashboard.', 'info');
+        function closeBridgePopoverOutside(e) {
+            if (!e.target.closest || !e.target.closest('.ai-bridge-pop')) closeBridgePopover();
+        }
+        function escHtml(s) {
+            return String(s == null ? '' : s)
+                .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+                .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        }
+        function positionBridgePopover(anchorBtn, pop) {
+            let left = 8, top = window.innerHeight - 260;
+            if (anchorBtn && anchorBtn.getBoundingClientRect) {
+                const r = anchorBtn.getBoundingClientRect();
+                left = Math.min(window.innerWidth - 300, Math.max(8, r.left - 120));
+                top = Math.min(window.innerHeight - 260, r.bottom + 6);
+            }
+            pop.style.left = left + 'px';
+            pop.style.top = Math.max(8, top) + 'px';
+        }
+        function bridgePost(url, body) {
+            return fetch(url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrfToken() },
+                body: JSON.stringify(body),
+            }).then(resp => resp.json().catch(() => ({})).then(data => ({ status: resp.status, data })));
+        }
+        async function openBridgePopover(anchorBtn, kind, content) {
+            // kind: 'notebook' (cell) | 'dashboard' (card)
+            closeBridgePopover();
+            const isNb = kind === 'notebook';
+            const pop = document.createElement('div');
+            pop.className = 'ai-bridge-pop glass-menu';
+            pop.innerHTML = '<div class="text-xs font-bold opacity-70">' +
+                (isNb ? 'Insert in Notebook' : 'Pin to Dashboard') + '</div>' +
+                '<div class="text-xs opacity-50">Loading targets…</div>';
+            document.body.appendChild(pop);
+            positionBridgePopover(anchorBtn, pop);
+            setTimeout(() => document.addEventListener('click', closeBridgePopoverOutside, true), 0);
+            let targets = null;
+            try {
+                const resp = await fetch('/ai/bridge-targets');
+                targets = await resp.json().catch(() => null);
+            } catch (e) { targets = null; }
+            if (!pop.isConnected) return;
+            const enabled = targets && (isNb ? targets.notebooks_enabled : targets.dashboards_enabled);
+            const list = targets ? (isNb ? targets.notebooks : targets.dashboards) || [] : [];
+            if (!enabled) {
+                // Module off: keep the old clipboard fallback, loudly.
+                copyWithToast(content || '');
+                if (window.uiToast) window.uiToast(
+                    (isNb ? 'Notebooks' : 'Dashboards') + ' module is disabled — answer copied instead.', 'info');
+                closeBridgePopover();
+                return;
+            }
+            const current = window.currentFile;
+            const currentOk = current && current.id &&
+                (isNb ? /\.pdocnb$/i.test(current.name || '') : /\.pdash$/i.test(current.name || ''));
+            const types = isNb ? ['markdown', 'table', 'code'] : ['markdown', 'kpi', 'table'];
+            pop.innerHTML = '<div class="text-xs font-bold opacity-70">' +
+                (isNb ? 'Insert in Notebook' : 'Pin to Dashboard') + '</div>' +
+                '<label class="text-xs opacity-60">Target<select class="select select-bordered select-xs w-full mt-1 ai-bridge-target">' +
+                list.map(t => '<option value="' + t.id + '"' +
+                    (currentOk && t.id === current.id ? ' selected' : '') + '>' +
+                    escHtml(t.name + (t.drive_name ? ' · ' + t.drive_name : '')) + '</option>').join('') +
+                '<option value="new"' + (currentOk ? '' : ' selected') + '>' +
+                (isNb ? '＋ New notebook…' : '＋ New dashboard…') + '</option></select></label>' +
+                '<label class="text-xs opacity-60">Type<select class="select select-bordered select-xs w-full mt-1 ai-bridge-type">' +
+                types.map(t => '<option value="' + t + '">' + t + '</option>').join('') +
+                '</select></label>' +
+                '<label class="text-xs opacity-60 ai-bridge-title-row">Title' +
+                '<input class="input input-bordered input-xs w-full mt-1 ai-bridge-title" placeholder="Answer"></label>' +
+                '<div class="ai-bridge-err text-xs text-error hidden"></div>' +
+                '<button type="button" class="btn btn-primary btn-xs ai-bridge-go">Insert</button>';
+            const targetSel = pop.querySelector('.ai-bridge-target');
+            const titleRow = pop.querySelector('.ai-bridge-title-row');
+            const syncTitleRow = () => {
+                titleRow.style.display = (!isNb || targetSel.value === 'new') ? '' : 'none';
+            };
+            targetSel.addEventListener('change', syncTitleRow);
+            syncTitleRow();
+            pop.querySelector('.ai-bridge-go').addEventListener('click', async () => {
+                const errEl = pop.querySelector('.ai-bridge-err');
+                errEl.classList.add('hidden');
+                const body = isNb
+                    ? { notebook_id: targetSel.value === 'new' ? 'new' : Number(targetSel.value),
+                        new_title: pop.querySelector('.ai-bridge-title').value,
+                        cell_type: pop.querySelector('.ai-bridge-type').value, content }
+                    : { dashboard_id: targetSel.value === 'new' ? 'new' : Number(targetSel.value),
+                        new_title: pop.querySelector('.ai-bridge-title').value,
+                        title: pop.querySelector('.ai-bridge-title').value,
+                        card_type: pop.querySelector('.ai-bridge-type').value, content };
+                const { status, data } = await bridgePost(
+                    isNb ? '/ai/insert-in-notebook' : '/ai/pin-to-dashboard', body);
+                if (!pop.isConnected) return;
+                if (status !== 200 || !data || !data.ok) {
+                    errEl.textContent = (data && data.error) || 'Insertion failed.';
+                    errEl.classList.remove('hidden');
+                    return;
+                }
+                pop.innerHTML = '<div class="text-xs font-bold text-success">✓ ' +
+                    (isNb ? 'Cell inserted.' : 'Card pinned.') + '</div>' +
+                    '<button type="button" class="btn btn-primary btn-xs ai-bridge-open">Open file →</button>';
+                pop.querySelector('.ai-bridge-open').addEventListener('click', () => {
+                    closeBridgePopover();
+                    if (window.spaNavigate) window.spaNavigate(data.url);
+                    else window.location.href = data.url;
+                });
+                if (window.uiToast) window.uiToast(isNb ? 'Cell inserted.' : 'Card pinned.', 'success');
+            });
+        }
+        function insertInNotebook(content, anchorBtn) {
+            openBridgePopover(anchorBtn && anchorBtn.getBoundingClientRect ? anchorBtn : null, 'notebook', content);
+        }
+        function pinToDashboard(content, anchorBtn) {
+            openBridgePopover(anchorBtn && anchorBtn.getBoundingClientRect ? anchorBtn : null, 'dashboard', content);
         }
         function addBubbleActions(div, role, content, meta) {
             div._rawContent = content;
             const msgId = meta && meta.id ? meta.id : null;
+            // Updated once POST /ai/chat answers with the persisted id, so
+            // Branch works on a freshly sent message before any reconcile.
+            div._msgId = msgId;
             const bar = document.createElement('div');
             bar.className = 'ai-msg-actions';
             const copy = document.createElement('button');
@@ -261,16 +372,20 @@
                 branch.setAttribute('aria-label', 'Branch conversation here');
                 branch.innerHTML = '<i class="fas fa-code-branch"></i>';
                 branch.addEventListener('click', () => {
-                    if (!msgId || !conversationId) {
+                    const id = div._msgId || msgId;
+                    if (!id || !conversationId) {
                         if (window.uiToast) window.uiToast('Reopen the conversation to branch from here.', 'info');
                         return;
                     }
                     apiFetch('/ai/conversations/' + conversationId + '/branch', {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json', 'X-CSRFToken': csrfToken() },
-                        body: JSON.stringify({ up_to_message_id: msgId }),
+                        body: JSON.stringify({ up_to_message_id: id }),
                     }, { silent: true }).then(res => {
-                        if (res && res.id) loadConversation(res.id);
+                        if (res && res.id) {
+                            loadConversation(res.id);
+                            emitConvsChanged();
+                        }
                         else if (window.uiToast) window.uiToast('Could not create the branch.', 'error');
                     });
                 });
@@ -288,19 +403,19 @@
                 const nb = document.createElement('button');
                 nb.type = 'button';
                 nb.className = 'ai-msg-btn';
-                nb.title = 'Insert in Notebook — copy this answer and open the notebook';
+                nb.title = 'Insert in Notebook — insert this answer as a cell';
                 nb.setAttribute('aria-label', 'Insert in Notebook');
                 nb.innerHTML = '<i class="fas fa-book-open"></i>';
-                nb.addEventListener('click', () => insertInNotebook(div._rawContent || ''));
+                nb.addEventListener('click', () => insertInNotebook(div._rawContent || '', nb));
                 bar.appendChild(nb);
                 const pin = document.createElement('button');
                 pin.type = 'button';
                 pin.className = 'ai-msg-btn';
                 pin.innerHTML = '<i class="fas fa-thumbtack"></i>';
                 if (dashboardsEnabled()) {
-                    pin.title = 'Pin to Dashboard — copy this answer and open dashboards';
+                    pin.title = 'Pin to Dashboard — pin this answer as a card';
                     pin.setAttribute('aria-label', 'Pin to Dashboard');
-                    pin.addEventListener('click', () => pinToDashboard(div._rawContent || ''));
+                    pin.addEventListener('click', () => pinToDashboard(div._rawContent || '', pin));
                 } else {
                     pin.disabled = true;
                     pin.title = 'Pin to Dashboard (dashboards module is disabled)';
@@ -398,7 +513,12 @@
                     (u.estimated ? ' (estimated — provider did not report usage)' : ' (measured)');
                 footer.appendChild(tok);
             }
-            div.appendChild(footer);
+            // Live bubbles are finalized after their action bar exists;
+            // history bubbles get the footer first. Either way the footer
+            // sits above the actions for an identical DOM order.
+            const bar = div.querySelector(':scope > .ai-msg-actions');
+            if (bar) div.insertBefore(footer, bar);
+            else div.appendChild(footer);
         }
         function addReasoningLine(kind, content) {
             ensureReasoningBox();
@@ -1287,6 +1407,7 @@
                                     if (!data) return;
                                     if (conversationId === c.id) { conversationId = null; lastConvSig = null; clearMessages(); }
                                     toggleList(); toggleList();
+                                    emitConvsChanged();
                                 });
                         };
                         actions.appendChild(open);
@@ -1858,6 +1979,46 @@
                            { created_at: new Date().toISOString() });
             }
         }
+        // Conversation-list mutations announce themselves so hosts with a
+        // permanent sidebar (full page) can refresh live.
+        function emitConvsChanged() {
+            document.dispatchEvent(
+                new CustomEvent('docindex:chat-convs-changed'));
+        }
+        // Summarize & reset: AI compacts the whole history into a single
+        // summary message that stays as memory ("reset with memory").
+        async function summarizeConversation() {
+            if (!conversationId) {
+                if (window.uiAlert) window.uiAlert(
+                    'Open a conversation first — there is no history to summarize yet.',
+                    { title: 'Summarize & reset' });
+                return;
+            }
+            const ok = window.uiConfirm ? await window.uiConfirm(
+                'Summarize this conversation with AI and replace the whole history with the summary?\n\n' +
+                'The summary stays as memory for the next messages. This cannot be undone.',
+                { title: 'Summarize & reset history', confirmText: 'Summarize' }) : true;
+            if (!ok) return;
+            if (summarizeBtn) summarizeBtn.disabled = true;
+            try {
+                const data = await apiFetch(
+                    '/ai/conversations/' + conversationId + '/summarize',
+                    { method: 'POST' }, { silent: true });
+                if (data) {
+                    loadConversation(conversationId);  // shows the summary card
+                    emitConvsChanged();
+                } else if (window.uiAlert) {
+                    window.uiAlert('Summarization failed.',
+                        { title: 'Summarize & reset' });
+                }
+            } catch (err) {
+                if (window.uiAlert) window.uiAlert('Could not reach the server.',
+                    { title: 'Summarize & reset' });
+            } finally {
+                if (summarizeBtn) summarizeBtn.disabled = false;
+            }
+        }
+        if (summarizeBtn) summarizeBtn.addEventListener('click', summarizeConversation);
         function newConversation() {
             conversationId = null;
             lastConvSig = null;
@@ -2479,6 +2640,8 @@
                         return;
                     }
                     conversationId = data.conversation_id;
+                    if (data.user_message_id) echo._msgId = data.user_message_id;
+                    emitConvsChanged();  // sidebar picks up the new conversation
                     // Follow the run live: loading its fresh conversation
                     // restores the captured context and subscribes to the
                     // event stream — no reload needed.
@@ -2779,7 +2942,7 @@
             loadDrives, pickDrive, showDriveMentions, attachFile,
             summariesPending, waitForSummaries, watchSummary,
             addSummaryCard, convGroupLabel, convGroupHeader,
-            loadConnections, newConversation, renderChips,
+            loadConnections, newConversation, renderChips, summarizeConversation,
             // Conversations, streaming, tasks, workflows
             loadConversation, updateTokenMeter, handleStreamEvent, readNdjson, watchTask,
             pollTaskEnd, uploadDeviceFiles, runWorkflowWithFile,

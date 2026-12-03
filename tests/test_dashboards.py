@@ -522,8 +522,8 @@ def test_editor_shell_boots_spa_safe(app, auth_client, user, enabled):
     assert "DashboardEditor" in body
     for key in ("dashboardId", "saveUrl", "docUrl", "runUrl", "statusUrl"):
         assert key in body
-    assert "?v=15" in body
-    assert "?v=38" in body
+    assert "?v=16" in body
+    assert "?v=39" in body
 
 
 def test_view_mode_title_is_readonly(app, auth_client, user, enabled):
@@ -4838,7 +4838,7 @@ def test_dashboards_organize_roundtrip_and_revert(app, auth_client, user,
     assert "nothing moves until you confirm" in html.lower()
     assert "DocIndex Dashboards" in html
     assert "Revert last organize" not in html
-    assert "?v=38" in html  # list page loads the same builder bundle
+    assert "?v=39" in html  # list page loads the same builder bundle
 
     resp = auth_client.post("/m/dashboards/organize/apply",
                             follow_redirects=True)
@@ -4980,3 +4980,141 @@ def test_prompt_growth_re_equalizes_card_rows():
                                        "dashboard.js")],
                          capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr
+
+# --- Neon V2 Block 5, Task 5.1: no lock held across card execution ---
+
+def test_tool_run_card_releases_lock_during_execution(app, user, enabled):
+    """While an AI-tool card run executes, other threads must be able to
+    acquire the dashboard lock (no worker-thread deadlock, no 30 s stalls
+    for browser saves/polls)."""
+    import threading
+    from unittest.mock import patch
+
+    from docindex_module_dashboards import engine as dash_engine
+    from docindex_module_dashboards import tools as dash_tools
+    drive_id = _drive(app, user)
+    fid = _create(app, user, drive_id)
+    with app.app_context():
+        stored = db.session.get(StoredFile, fid)
+        doc = dash_doc.load(stored)
+        card = dash_doc.new_card("markdown", title="T")
+        doc["cards"].append(card)
+        dash_doc.save_document(stored, doc)
+        cid = card["id"]
+    started = threading.Event()
+    finish = threading.Event()
+
+    def slow_run(stored_arg, target, user_id):
+        started.set()
+        assert finish.wait(timeout=15), "run_card was never released"
+        return ({"ok": True}, [], [])
+
+    def run_in_thread():
+        with app.app_context():
+            s = db.session.get(StoredFile, fid)
+            dash_tools._settle_run(s, cid, "run-1", user)
+
+    with patch.object(dash_engine, "run_card", side_effect=slow_run):
+        t = threading.Thread(target=run_in_thread)
+        t.start()
+        try:
+            assert started.wait(timeout=15), "run never started"
+            assert dash_engine.dashboard_lock(fid).acquire(blocking=False), \
+                "dashboard_lock held across run_card execution"
+            dash_engine.dashboard_lock(fid).release()
+        finally:
+            finish.set()
+            t.join(timeout=15)
+    assert not t.is_alive()
+
+
+def test_stream_settle_handles_deleted_card_cleanly(app, user, enabled):
+    """_settle_stream_card must not raise StopIteration on a deleted card
+    and must not clobber a newer run (stale runId)."""
+    from docindex_module_dashboards import routes as dash_routes
+    drive_id = _drive(app, user)
+    fid = _create(app, user, drive_id)
+    with app.app_context():
+        stored = db.session.get(StoredFile, fid)
+        doc = dash_doc.load(stored)
+        card = dash_doc.new_card("markdown", title="T")
+        doc["cards"].append(card)
+        dash_doc.save_document(stored, doc)
+        cid = card["id"]
+        # deleted card -> quiet no-op, no exception
+        doc["cards"] = []
+        dash_doc.save_document(stored, doc)
+        dash_routes._settle_stream_card(fid, cid, "done", {"v": 1}, [])
+        # superseded run -> newer result stands
+        doc = dash_doc.load(stored)
+        card = dash_doc.new_card("markdown", title="T2")
+        card["runId"] = "run-new"
+        card["status"] = "done"
+        card["result"] = {"v": 2}
+        doc["cards"].append(card)
+        dash_doc.save_document(stored, doc)
+        cid2 = card["id"]
+        dash_routes._settle_stream_card(fid, cid2, "done", {"v": 1}, [],
+                                        run_id="run-old")
+        live = dash_doc.load(db.session.get(StoredFile, fid))
+        kept = next(c for c in live["cards"] if c["id"] == cid2)
+        assert kept["result"] == {"v": 2}
+
+# --- Neon V2 Block 5, Task 5.2: list delete + rename ---
+
+def test_dashboard_list_delete_and_rename(auth_client, app, user, enabled):
+    drive_id = _drive(app, user)
+    fid = _create(app, user, drive_id, "Old name")
+    html = auth_client.get("/m/dashboards/").data.decode()
+    assert "dash-del" in html  # hover delete affordance
+    assert "dash-rename" in html  # inline rename affordance
+    r = auth_client.post(f"/m/dashboards/{fid}/rename",
+                         data={"name": "New name"})
+    assert r.status_code in (200, 302)
+    with app.app_context():
+        assert db.session.get(StoredFile, fid).name == "New name.pdash"
+    html = auth_client.get("/m/dashboards/").data.decode()
+    assert "New name" in html
+    r = auth_client.post(f"/m/dashboards/{fid}/delete")
+    assert r.get_json()["ok"] is True
+    with app.app_context():
+        # delete trashes (blobs kept), mirroring notebooks — the row stays
+        # but the dashboard disappears from the list.
+        assert db.session.get(StoredFile, fid).deleted_at is not None
+    html = auth_client.get("/m/dashboards/").data.decode()
+    assert "New name" not in html
+
+
+# --- Neon V2 Block 5, Task 5.3: builder variables editor ---
+
+def test_builder_variables_editor_present():
+    """5.3: the Builder ships a visual variables editor (no raw JSON)."""
+    import os
+    js = open(os.path.join("modules", "dashboards", "static",
+                           "dashboard.js"), encoding="utf-8").read()
+    assert 'data-zone="vars"' in js  # editor panel hook in Builder skeleton
+    assert "+ Variable" in js  # add affordance
+    assert "dash-var-del" in js  # per-variable delete affordance
+
+
+def test_builder_save_variables_round_trip(auth_client, app, user, enabled):
+    """5.3: the editor's payload shape (doc.variables add/edit/delete)
+    survives a builder save and reload."""
+    drive_id = _drive(app, user)
+    fid = _create(app, user, drive_id)
+    snap = auth_client.get(f"/m/dashboards/{fid}/doc").get_json()
+    doc = snap["doc"]
+    doc["variables"] = {"region": "north", "limit": 5}
+    r = auth_client.post(f"/m/dashboards/{fid}/save", json={"doc": doc})
+    assert r.get_json()["ok"] is True
+    with app.app_context():
+        assert dash_doc.load(db.session.get(StoredFile, fid))[
+            "variables"] == {"region": "north", "limit": 5}
+    snap = auth_client.get(f"/m/dashboards/{fid}/doc").get_json()
+    snap["doc"]["variables"].pop("limit")
+    snap["doc"]["variables"]["region"] = "south"
+    r = auth_client.post(f"/m/dashboards/{fid}/save", json={"doc": snap["doc"]})
+    assert r.get_json()["ok"] is True
+    with app.app_context():
+        assert dash_doc.load(db.session.get(StoredFile, fid))[
+            "variables"] == {"region": "south"}

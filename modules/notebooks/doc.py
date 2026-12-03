@@ -660,6 +660,16 @@ def save_document(stored, doc, force_checkpoint=False, note="", source="edit",
             # user autosave inside SNAPSHOT_INTERVAL must never silently
             # overwrite post-AI state without a restorable version.
             force_checkpoint = True
+        # Thin-client payloads omit the bulky synced_history tail (the
+        # editor strips it on every save): restore the server's copy so a
+        # save never truncates embedded history. Prefer the longer tail —
+        # a stale client must not rewind it either.
+        try:
+            disk_tail = load(stored).get("synced_history") or []
+        except (ValueError, OSError):
+            disk_tail = []
+        if len(disk_tail) > len(doc.get("synced_history") or []):
+            doc["synced_history"] = disk_tail
         # Full-history mode is sticky: once enabled it can never be turned
         # off again (the toggle confirms this with the user).
         if not doc.get("full_history"):

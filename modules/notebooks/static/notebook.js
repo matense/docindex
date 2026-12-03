@@ -739,9 +739,58 @@
         return true;
     }
 
-    // Plain-text preview of any cell type for the Ask-AI payload —
-    // strings pass through, todo/table rows join, objects stringify.
+    // Plain-text preview of any cell type for the Ask-AI payload.
+    // Structured cells (todo/table/chart) carry their data in meta, not
+    // content — serialize those explicitly (mirrors
+    // _format_notebook_cell_for_ai in app/routes/ai.py); strings pass
+    // through, other content shapes join/stringify as before.
     function cellPlainText(cell) {
+        if (cell) {
+            const meta = (cell.meta && typeof cell.meta === "object")
+                ? cell.meta : {};
+            if (cell.type === "todo") {
+                const items = Array.isArray(meta.items) ? meta.items : [];
+                return items.map((it) => "- [" +
+                    (it && it.done ? "x" : " ") + "] " +
+                    ((it && it.text) || "")).join("\n").slice(0, 2000);
+            }
+            if (cell.type === "table") {
+                const headers = Array.isArray(meta.headers)
+                    ? meta.headers : [];
+                const rows = Array.isArray(meta.rows) ? meta.rows : [];
+                const lines = [];
+                if (headers.length) {
+                    lines.push("| " + headers.join(" | ") + " |");
+                    lines.push("|" + headers.map(() => "---").join("|") + "|");
+                }
+                rows.forEach((row) => {
+                    const cells = Array.isArray(row) ? row : [row];
+                    lines.push("| " + cells.join(" | ") + " |");
+                });
+                if (lines.length) return lines.join("\n").slice(0, 2000);
+            }
+            if (cell.type === "chart") {
+                const ch = (meta.chart && typeof meta.chart === "object")
+                    ? meta.chart : {};
+                const bits = ["Chart" +
+                    (ch.kind ? " (" + ch.kind + ")" : "") +
+                    (ch.title ? ": " + ch.title : "")];
+                if (Array.isArray(ch.labels)) {
+                    bits.push("Labels: " + ch.labels.join(", "));
+                }
+                (Array.isArray(ch.datasets) ? ch.datasets : []).forEach((ds) => {
+                    if (!ds || typeof ds !== "object") return;
+                    bits.push("Series " + (ds.label || "?") + ": " +
+                        (Array.isArray(ds.data) ? ds.data.join(", ") : ""));
+                });
+                const chart = bits.filter(Boolean).join("\n");
+                if (chart !== "Chart") return chart.slice(0, 2000);
+            }
+            if (cell.type === "richtext") {
+                return String(cell.content || "").replace(/<[^>]+>/g, " ")
+                    .split(/\s+/).filter(Boolean).join(" ").slice(0, 2000);
+            }
+        }
         const c = cell ? cell.content : "";
         if (typeof c === "string") return c.slice(0, 2000);
         if (Array.isArray(c)) {
@@ -1101,6 +1150,15 @@
             // base (or the server's exact merged doc does). Later keystrokes
             // must never move the base under a flight.
             const outgoing = JSON.parse(JSON.stringify(doc));
+            // Thin payload: the bulky synced_history tail (up to 50 full
+            // snapshots) never goes back up — the server restores its copy
+            // so embedded history is never truncated by a save.
+            delete outgoing.synced_history;
+            let basePayload = baseDoc;
+            if (basePayload && basePayload.synced_history) {
+                basePayload = Object.assign({}, basePayload);
+                delete basePayload.synced_history;
+            }
             try {
                 // RAW fetch: the error status shows data.error || resp.status,
                 // so HTTP status and body are both needed (apiFetch conflates).
@@ -1114,7 +1172,7 @@
                         force_checkpoint: !!forceCheckpoint,
                         note: forceCheckpoint ? "Manual checkpoint" : "",
                         base_checksum: saveBase,
-                        base_doc: baseDoc,
+                        base_doc: basePayload,
                     }),
                 });
                 const data = await resp.json();
@@ -1179,12 +1237,21 @@
                 // merge server-side via the base; every dirty flush flags
                 // the next load to verify (versioned — a provably-clean
                 // load clears it). Best effort by browser design.
+                // Thin payload like save(): skip the history tail (the
+                // server restores its copy).
+                const thinDoc = Object.assign({}, doc);
+                delete thinDoc.synced_history;
+                let thinBase = baseDoc;
+                if (thinBase && thinBase.synced_history) {
+                    thinBase = Object.assign({}, thinBase);
+                    delete thinBase.synced_history;
+                }
                 flagPendingConflict();
                 fetch(opts.saveUrl, {
                     method: "POST", keepalive: true,
                     headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ doc: doc, base_checksum: saveBase,
-                        base_doc: baseDoc }),
+                    body: JSON.stringify({ doc: thinDoc, base_checksum: saveBase,
+                        base_doc: thinBase }),
                 });
                 dirty = false;
             } catch (err) { /* best effort */ }
@@ -1546,6 +1613,32 @@
             render();
             scheduleSave();
         }
+        function savePyrunAsChart(cell, rows) {
+            const headers = [];
+            rows.forEach((r) => Object.keys(r).forEach((k) => {
+                if (headers.indexOf(k) === -1) headers.push(k);
+            }));
+            const sample = rows.slice(0, 200);
+            const chart = newCell("chart");
+            chart.meta.chart = chart.meta.chart || {};
+            chart.meta.chart.kind = "bar";
+            chart.meta.chart.labels = sample.map((r) => {
+                const v = r[headers[0]];
+                return v === null || v === undefined ? "" : String(v);
+            });
+            chart.meta.chart.datasets = headers.slice(1).map((h) => ({
+                label: h,
+                data: sample.map((r) => {
+                    const n = Number(r[h]);
+                    return Number.isFinite(n) ? n : null;
+                }),
+            })).filter((ds) => ds.data.some((v) => v !== null));
+            const i = doc.cells.indexOf(cell);
+            pushUndo("plot pyrun output as chart");
+            doc.cells.splice(i >= 0 ? i + 1 : doc.cells.length, 0, chart);
+            render();
+            scheduleSave();
+        }
         function paintPyrunOutput(wrap, cell) {
             const box = wrap.querySelector(".nb-pyrun-output");
             if (!box) return;
@@ -1577,6 +1670,15 @@
                 saveBtn.addEventListener("click",
                     () => savePyrunAsTable(cell, rows));
                 box.appendChild(saveBtn);
+                const plotBtn = el("button",
+                    "btn btn-ghost btn-xs gap-1");
+                plotBtn.type = "button";
+                plotBtn.textContent = "Plot as Chart cell";
+                plotBtn.title = "Insert the result as a chart cell below " +
+                    "(first column as labels, numeric columns as series)";
+                plotBtn.addEventListener("click",
+                    () => savePyrunAsChart(cell, rows));
+                box.appendChild(plotBtn);
             } else {
                 // Plain-text results render verbatim (real line breaks, no
                 // JSON quoting); anything else keeps compact JSON form.

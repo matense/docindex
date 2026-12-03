@@ -87,7 +87,7 @@ def _save_ai(stored, scene, note):
         first_in_run = stored.id not in snapped
         snapped.add(stored.id)
     board_service.save_board(stored, scene, note=note, source="ai",
-                             skip_snapshot=not first_in_run)
+                             force_checkpoint=first_in_run)
 
 
 def _tool_create(user, args, drive):

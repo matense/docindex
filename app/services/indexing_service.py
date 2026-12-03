@@ -274,6 +274,23 @@ def index_file(file_id, app=None):
         # takes the lock.
         with index_write():
             db.session.commit()
+            # Re-check on a fresh read: the file/drive may have been
+            # removed by a concurrent delete while extraction ran. A
+            # fresh query (not the identity map, which may hold a stale
+            # copy) sees the committed truth on this very connection —
+            # no second Session involved (under single-connection pools
+            # a second Session shares this transaction and its close()
+            # would roll back our own writes).
+            alive = (db.session.query(StoredFile.id)
+                     .filter(StoredFile.id == file_id).first())
+            if alive is None:
+                # Undo our own writes; leave no orphan idx rows behind.
+                db.session.query(FileIndex).filter(
+                    FileIndex.file_id == file_id).delete(
+                    synchronize_session=False)
+                search_service.fts_delete(file_id, commit=False)
+                db.session.commit()
+                return
             # Keep the FTS5 search index in sync (no-op when FTS5 is unavailable).
             search_service.fts_upsert(stored.id)
             # Embed for semantic search (no-op when embeddings are off; skips
@@ -301,16 +318,18 @@ _queue_paused = False
 def enqueue_index(file_ids):
     """Persist pending jobs for the given files (deduped, skips missing or
     trashed files). Returns how many jobs were created."""
+    ids = list(dict.fromkeys(file_ids))
+    if not ids:
+        return 0
+    present = {f.id for f in StoredFile.query.filter(
+        StoredFile.id.in_(ids),
+        StoredFile.deleted_at.is_(None)).all()}
+    busy = {j.file_id for j in IndexJob.query.filter(
+        IndexJob.file_id.in_(ids),
+        IndexJob.status.in_(("pending", "running"))).all()}
     created = 0
-    for fid in file_ids:
-        stored = db.session.get(StoredFile, fid)
-        if not stored or stored.deleted_at is not None:
-            continue
-        exists = (IndexJob.query
-                  .filter(IndexJob.file_id == fid,
-                          IndexJob.status.in_(("pending", "running")))
-                  .first())
-        if exists:
+    for fid in ids:
+        if fid not in present or fid in busy:
             continue
         db.session.add(IndexJob(file_id=fid, status="pending"))
         created += 1
