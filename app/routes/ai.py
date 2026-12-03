@@ -471,9 +471,26 @@ def persona_detail(key):
 @bp.route("/conversations")
 @login_required
 def conversations():
-    convs = (ChatConversation.query
-             .filter_by(user_id=current_user.id)
-             .order_by(ChatConversation.updated_at.desc()).all())
+    # Paged: the full-page sidebar and the dock history dropdown render
+    # every row — unbounded with ~100 chats. limit caps the payload and
+    # the DOM; offset pages; q searches titles server-side.
+    try:
+        limit = int(request.args.get("limit", 30))
+    except (TypeError, ValueError):
+        limit = 30
+    limit = max(1, min(limit, 200))
+    try:
+        offset = int(request.args.get("offset", 0))
+    except (TypeError, ValueError):
+        offset = 0
+    offset = max(0, offset)
+    query = (ChatConversation.query
+             .filter_by(user_id=current_user.id))
+    q = (request.args.get("q") or "").strip()
+    if q:
+        query = query.filter(ChatConversation.title.ilike(f"%{q}%"))
+    convs = (query.order_by(ChatConversation.updated_at.desc())
+             .offset(offset).limit(limit).all())
     # Latest assistant model per conversation without loading every message
     # (N+1): one grouped query for the newest assistant row each.
     conv_ids = [c.id for c in convs]

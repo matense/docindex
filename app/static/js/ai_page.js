@@ -117,9 +117,16 @@
 
     // Full-page sidebar: fixed conversation list with quick search +
     // All/Tasks filters (mirrors the dock history, always visible on lg+).
+    // Paged (the endpoint caps at 30): "Mostrar mais" appends older chats
+    // instead of rendering ~100 rows into an endless sidebar.
     let sideConvs = [];
     let sideFilter = 'all';
     let sideQuery = '';
+    let sideOffset = 0;
+    let sideHasMore = false;
+    let sideLoading = false;
+    let sideSearchTimer = null;
+    const SIDE_LIMIT = 30;
     const sideList = document.getElementById('aip-sidebar-list');
     const sideSearch = document.getElementById('aip-sidebar-search');
     function escapeHtml(s) {
@@ -175,17 +182,37 @@
             row.appendChild(del);
             sideList.appendChild(row);
         });
+        if (sideHasMore) {
+            const more = document.createElement('button');
+            more.type = 'button';
+            more.className = 'btn btn-ghost btn-xs w-full mt-1';
+            more.textContent = 'Mostrar mais conversas';
+            more.addEventListener('click', () => loadSidebar(true));
+            sideList.appendChild(more);
+        }
     }
-    async function loadSidebar() {
-        if (!sideList || !window.apiFetch) return;
-        const convs = await window.apiFetch('/ai/conversations', null, { silent: true });
+    async function loadSidebar(append) {
+        if (!sideList || !window.apiFetch || sideLoading) return;
+        sideLoading = true;
+        if (!append) { sideOffset = 0; sideConvs = []; }
+        const params = new URLSearchParams(
+            { limit: String(SIDE_LIMIT), offset: String(sideOffset) });
+        if (sideQuery) params.set('q', sideQuery);
+        const convs = await window.apiFetch('/ai/conversations?' + params,
+                                            null, { silent: true });
+        sideLoading = false;
         if (!convs) return;
-        sideConvs = convs;
+        sideHasMore = convs.length >= SIDE_LIMIT;
+        sideConvs = append ? sideConvs.concat(convs) : convs;
+        sideOffset += convs.length;
         renderSidebar();
     }
     if (sideSearch) sideSearch.addEventListener('input', () => {
-        sideQuery = sideSearch.value.trim();
-        renderSidebar();
+        clearTimeout(sideSearchTimer);
+        sideSearchTimer = setTimeout(() => {
+            sideQuery = sideSearch.value.trim();
+            loadSidebar(false);
+        }, 250);
     });
     document.querySelectorAll('.aip-side-filter').forEach(b => {
         b.addEventListener('click', () => {
@@ -198,7 +225,8 @@
     // Live refresh on create/delete/branch/summarize (dispatched by the
     // session in ai_core.js) and after (re)loading a conversation so the
     // active highlight follows.
-    document.addEventListener('docindex:chat-convs-changed', loadSidebar);
+    document.addEventListener('docindex:chat-convs-changed',
+                              () => loadSidebar(false));
     loadSidebar();
 
     // Pop-out: open the current conversation in a floating window and go

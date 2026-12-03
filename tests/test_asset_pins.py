@@ -178,7 +178,7 @@ def test_base_shell_core_pins(auth_client, app, user):
     assert "js/ui.js?v=2" in html
     assert "js/main.js?v=2" in html
     assert "js/ai_common.js?v=4" in html
-    assert "js/ai_core.js?v=8" in html
+    assert "js/ai_core.js?v=9" in html
     assert "css/style.css?v=21" in html
     assert "js/sync_widget.js?v=7" in html
     assert "js/spa.js?v=2" in html
@@ -198,7 +198,7 @@ def test_base_shell_automation_pins(auth_client, app, user, all_modules):
 
 def test_search_ai_page_pin(auth_client, app, user):
     html = auth_client.get("/search?mode=ai").data.decode()
-    assert "js/ai_page.js?v=22" in html
+    assert "js/ai_page.js?v=23" in html
 
 
 # ---------------------------------------------------------------------------

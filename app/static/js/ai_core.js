@@ -180,6 +180,12 @@
         let driveRefs = [];
         let driveListCache = null;
         let convFilter = '';
+        // Dock history dropdown is paged like the full-page sidebar
+        // (same unbounded-list root cause): 30 rows + "show more".
+        let convListItems = [];
+        let convListOffset = 0;
+        let convListHasMore = false;
+        const CONV_LIST_LIMIT = 30;
         let personaRef = null;
         let behaviorRef = null;
         let taskAbort = null;
@@ -1326,9 +1332,24 @@
                 messagesEl.classList.remove('hidden');
                 return;
             }
-            apiFetch('/ai/conversations', null, { silent: true })
+            convListItems = [];
+            convListOffset = 0;
+            convListHasMore = false;
+            loadConvListPage();
+        }
+        function loadConvListPage() {
+            apiFetch('/ai/conversations?limit=' + CONV_LIST_LIMIT +
+                     '&offset=' + convListOffset, null, { silent: true })
                 .then(convs => {
                     if (!convs) return;
+                    convListHasMore = convs.length >= CONV_LIST_LIMIT;
+                    convListItems = convListItems.concat(convs);
+                    convListOffset += convs.length;
+                    renderConvList();
+                });
+        }
+        function renderConvList() {
+            const convs = convListItems;
                     convListEl.innerHTML = '';
                     // Filter bar: all conversations vs background tasks only.
                     const filterBar = document.createElement('div');
@@ -1418,10 +1439,20 @@
                         convListEl.appendChild(row);
                     });
                     }
+                    if (convListHasMore) {
+                        const more = document.createElement('button');
+                        more.type = 'button';
+                        more.className = 'btn btn-ghost btn-xs w-full mt-1';
+                        more.textContent = 'Mostrar mais conversas';
+                        more.onclick = (e) => {
+                            e.stopPropagation();
+                            loadConvListPage();
+                        };
+                        convListEl.appendChild(more);
+                    }
                     convListEl.classList.remove('hidden');
                     convListEl.classList.add('flex');
                     messagesEl.classList.add('hidden');
-                });
         }
         function updateStepProgress(payload) {
             if (!reasoningBox || !payload) return;

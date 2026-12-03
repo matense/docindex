@@ -626,6 +626,30 @@ def test_conversations_list_includes_model(auth_client, app):
     assert convs[0]["updated_at"]
 
 
+def test_conversations_list_paginates(auth_client, app, user):
+    """The sidebar/dropdown render every conversation — with ~100 chats
+    the list is unbounded. limit/offset/q keep it paged."""
+    with app.app_context():
+        from datetime import datetime, timedelta
+        base = datetime(2026, 1, 1)
+        for i in range(35):
+            db.session.add(ChatConversation(user_id=user,
+                                            title=f"Chat {i:02d}",
+                                            updated_at=base + timedelta(
+                                                minutes=i)))
+        db.session.commit()
+    default = auth_client.get("/ai/conversations").get_json()
+    assert len(default) == 30
+    assert default[0]["title"] == "Chat 34"  # newest first
+    page2 = auth_client.get(
+        "/ai/conversations?limit=30&offset=30").get_json()
+    assert len(page2) == 5
+    assert page2[0]["title"] == "Chat 04"
+    search = auth_client.get("/ai/conversations?q=Chat 1").get_json()
+    assert search and all("Chat 1" in c["title"] for c in search)
+    assert len(search) == 10
+
+
 # ---------------------------------------------------------------- streaming
 
 
